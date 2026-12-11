@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+SESSION="squad-$(basename "$PWD")"
+
+tmux new-session -d -s "$SESSION" -n "1-TPO-Claude" "claude --agent tpo"
+tmux new-window -t "$SESSION:2" -n "2-Worker-Go" "opencode --agent worker"
+tmux new-window -t "$SESSION:3" -n "3-Review-Codex" "codex --sandbox read-only"
+tmux select-window -t "$SESSION:1"
+tmux attach-session -t "$SESSION"
