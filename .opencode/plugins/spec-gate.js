@@ -58,7 +58,7 @@ export const SpecGate = async () => ({
       const stderr = error?.stderr?.toString?.() ?? ""
       throw new Error(
         stderr.trim() ||
-          "Spec gate: create a non-empty markdown spec under specs/ before editing other files.",
+          "Spec gate: edits outside specs/ and docs/ need a feat/<issue>-<slug> branch with a complete specs/<slug>/.",
       )
     }
   },
