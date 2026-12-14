@@ -42,7 +42,7 @@ Everything an agent needs is on GitHub, so each step starts from a short instruc
 2. **Issues.** The Planner splits the tasks into pull-request-sized issues. Each names the spec, the criteria it implements, its tasks and any `Blocked by #n`, and lands in Ready on the board.
 3. **Build.** Tell the Worker "next issue" (or "work on #12"). It takes the oldest Ready issue whose blockers are closed, moves it to In Progress, and works in its own worktree at `../<repo>.worktrees/feat/<issue>-<slug>`. It runs the fast checks before each commit, then opens a pull request that closes the issue and says how each criterion is met. The issue moves to In Review. The Worker waits for CI and fixes failures; after two failed attempts it comments on the pull request and stops.
 4. **Review.** Tell the Reviewer "review PR 34". It checks the issue's criteria and scope, the whole spec, and general code quality, then posts one review with inline comments and a final `Verdict: APPROVE` or `Verdict: CHANGES REQUESTED` naming the commit it reviewed. It also sets `review-approved` or `review-changes`.
-5. **Revise.** Resolve comments yourself, or tell the Worker "address the review on PR 34". Any new commit removes `review-approved`, so ask the Reviewer to review again.
+5. **Revise.** Resolve comments yourself, or tell the Worker "address the review on PR 34". The issue stays In Review while it is revised. Any new commit removes `review-approved`, so ask the Reviewer to review again.
 6. **Merge.** You merge when the pull request is `review-approved` with green CI. The issue closes and moves to Done.
 
 You can step in anywhere: write a spec, take an issue (drag it to In Progress so the Worker leaves it alone), push commits to a branch, or review a pull request yourself. Agents work from the branch and board as they find them. Two rules keep this smooth: one writer per worktree at a time, and when you change what an issue must do, change the spec too.
@@ -56,7 +56,7 @@ CI (`.github/workflows/ci.yml`) runs the Project Commands from `AGENTS.md` on ev
 | Command | Does |
 | --- | --- |
 | `next` | Prints the next Ready issue that can start |
-| `start <n>` | Claims issue `n`: worktree, rebase onto pushed commits, In Progress |
+| `start <n>` | Claims issue `n`: worktree, rebase onto pushed commits, In Progress (an issue In Review stays there) |
 | `status <n> <status>` | Sets the board status (Ready, In Progress, In Review, Done) |
 | `check fast\|full\|setup` | Runs a set of Project Commands |
 | `ci <pr>` | Waits for a pull request's CI checks |

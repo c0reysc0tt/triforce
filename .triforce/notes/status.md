@@ -12,7 +12,7 @@ What the template does, what has been verified, and what is left. Design notes: 
 
 ## Verified
 
-- Template checks in `TEMPLATE.md`: 66 tests. `scripts/triforce` is tested against real Git repositories (bare origin, worktrees, rebase onto pushed commits) and a fake `gh` (`.triforce/tests/fake_gh.py`).
+- Template checks in `TEMPLATE.md`: 68 tests. `scripts/triforce` is tested against real Git repositories (bare origin, worktrees, rebase onto pushed commits) and a fake `gh` (`.triforce/tests/fake_gh.py`).
 - CI on the template's `main` passes, template checks included.
 - Live trial (`c0reysc0tt/triforce-trial`, 2026-12-14): `gh repo create --template`; the gate blocking an uninitialised copy with the `init-project` hint; `init-project` creating board #1 "Triforce" with Ready / In Progress / In Review / Done through the `updateProjectV2Field` mutation, linking the repository and creating both labels; `triforce status` adding issues to the board; `project item-list` JSON matching what `next` reads (`status`, `content.type`, `content.number`, `content.url`); `next` choosing #1; `gh pr checks` printing "no checks reported" with exit 1.
 - Not yet exercised against live services:

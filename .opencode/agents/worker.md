@@ -21,7 +21,7 @@ You are the Worker (see Roles and Workflow in `AGENTS.md`). You implement one is
 
 ## "Address the review on PR <n>"
 
-1. Run `scripts/triforce start <issue>` for the PR's issue to get its worktree, up to date.
+1. Run `scripts/triforce start <issue>` for the PR's issue to get its worktree, up to date. The issue stays In Review.
 2. Read the review and its comments: `gh pr view <n> --comments` and `gh api repos/{owner}/{repo}/pulls/<n>/comments`. Skip threads the Owner resolved.
 3. Fix each finding, or reply on its thread explaining why not. Run the fast checks, commit, push, and wait for CI as in step 8 above.
 4. Report what changed. The Reviewer reviews the new head when the Owner asks.

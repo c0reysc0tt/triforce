@@ -3,6 +3,7 @@
 
   triforce next                     print the next Ready issue that can start
   triforce start <issue>            claim an issue: worktree on feat/<issue>-<slug>, status In Progress
+                                    (an issue already In Review stays there)
   triforce status <issue> <status>  set an issue's board status: Ready, In Progress, In Review, Done
   triforce check <fast|full|setup>  run the Project Commands from AGENTS.md
   triforce ci <pr>                  wait for the pull request's CI checks; non-zero exit if any fail
@@ -248,9 +249,25 @@ def cmd_start(issue: str) -> int:
                    f"(missing or blank: {', '.join(missing)}). Push the approved spec to the "
                    "default branch, then run start again.")
 
-    cmd_status(issue, "In Progress")
+    current = board_status(issue)
+    if current == "In Review":
+        print(f"#{issue} stays In Review (its pull request is open; revisions do not move it back).")
+    else:
+        cmd_status(issue, "In Progress")
     print(f"Worktree: {path}\nBranch:   {branch}\nSpec:     specs/{slug}/")
     return 0
+
+
+def board_status(issue: str) -> str | None:
+    """The issue's current status on the board, or None if it is not on the board."""
+    board = load_board()
+    prefix = issue_url_prefix(repo_slug())
+    items = gh_json("project", "item-list", *board_args(board), "--format", "json", "--limit", "1000")["items"]
+    for item in items:
+        content = item.get("content") or {}
+        if str(content.get("url", "")).lower() == f"{prefix}{issue}":
+            return item.get("status")
+    return None
 
 
 def project_commands(text: str) -> dict[str, str | None]:

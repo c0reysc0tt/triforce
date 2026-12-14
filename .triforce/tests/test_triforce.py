@@ -169,6 +169,19 @@ class Start(TriforceTestCase):
                                   cwd=self.repo, capture_output=True, text=True)
         self.assertNotEqual(tracking.returncode, 0)
 
+    def test_in_review_issue_stays_in_review(self) -> None:
+        self.state["items"] = [item(7, "In Review")]
+        result = self.run_tri("start", "7")
+        self.assertOk(result)
+        self.assertIn("stays In Review", result.stdout)
+        self.assertEqual(self.edits(), [])
+
+    def test_ready_issue_moves_to_in_progress(self) -> None:
+        self.state["items"] = [item(7, "Ready")]
+        self.assertOk(self.run_tri("start", "7"))
+        [edit] = self.edits()
+        self.assertIn("OPT_In Progress", edit)
+
     def test_reuses_worktree(self) -> None:
         self.assertOk(self.run_tri("start", "7"))
         self.assertOk(self.run_tri("start", "7"))

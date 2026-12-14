@@ -39,11 +39,11 @@ Every handoff is an issue number, a PR number, a board status, a label or a comm
 | Build | Worker | Implement in that worktree; `scripts/triforce check fast` before each commit |
 | Open | Worker | Push, open a PR that closes the issue and checks off its criteria, `scripts/triforce status <n> "In Review"`, then `scripts/triforce ci <pr>` |
 | Review | Reviewer | `scripts/triforce review <pr> --verdict approve\|changes --sha <head> --body-file …` |
-| Revise | Worker, on request | Read the PR's review comments, fix or reply, push, wait for CI |
+| Revise | Worker, on request | `scripts/triforce start <n>` for the worktree (the issue stays In Review), read the PR's review comments, fix or reply, push, wait for CI |
 | Merge | Owner | Merges when the PR has `review-approved` and green CI; the board moves the issue to Done |
 
 Collaboration rules:
-- **The board status is the claim.** Agents take only Ready issues. An issue In Progress belongs to whoever moved it there, including the Owner.
+- **The board status is the claim.** Agents take only Ready issues. An issue In Progress belongs to whoever moved it there, including the Owner. Once its PR is open, an issue stays In Review through revisions until the merge; the review labels say whether it awaits changes or approval.
 - **One writer per worktree at a time.** Before resuming a branch, run `scripts/triforce start <n>` again: it fetches and rebases onto commits others pushed.
 - **New commits need a new review.** `review-approved` covers only the head the Reviewer named; CI removes the label when new commits arrive.
 - **Criteria change in the spec first.** Changing what an issue must do means changing `requirements.md` (and the issue) in the same change.
