@@ -13,14 +13,16 @@ What the template does, what has been verified, and what is left. Design notes: 
 ## Verified
 
 - Template checks in `TEMPLATE.md`: 66 tests. `scripts/triforce` is tested against real Git repositories (bare origin, worktrees, rebase onto pushed commits) and a fake `gh` (`.triforce/tests/fake_gh.py`).
+- CI on the template's `main` passes, template checks included.
+- Live trial (`c0reysc0tt/triforce-trial`, 2026-12-14): `gh repo create --template`; the gate blocking an uninitialised copy with the `init-project` hint; `init-project` creating board #1 "Triforce" with Ready / In Progress / In Review / Done through the `updateProjectV2Field` mutation, linking the repository and creating both labels; `triforce status` adding issues to the board; `project item-list` JSON matching what `next` reads (`status`, `content.type`, `content.number`, `content.url`); `next` choosing #1; `gh pr checks` printing "no checks reported" with exit 1.
 - Not yet exercised against live services:
-  - `gh` behaviour the script relies on: `project item-list` JSON (`status` key, `content.url`), `project field-list`, `project link`, the `updateProjectV2Field` mutation for a new board's Status options, `pr checks --watch` exit codes and its "no checks reported" message.
+  - `pr checks --watch` on a real CI run.
   - The board's default "Item closed" → Done workflow.
   - The two GitHub Actions workflows.
   - Codex reading `.codex/config.toml` from the project (sandbox and network), and the Reviewer and Worker spec gate hooks in their live tools.
   - Each tool taking its role from Tool Bindings without being told, and OpenCode editing files in a worktree outside the directory it was opened in.
-  - `gh repo create --template` from this repository.
 
 ## To do
 
-- **Live trial:** with OpenCode installed and `gh auth refresh -s project` done, create a throwaway project from the template and run one issue from spec to merge. Fix whatever the unverified list above turns up.
+- **Project Commands on day one.** `init-project` tells the Owner to fill in Project Commands, but `AGENTS.md` is gated on `main`, so an agent cannot do it outside a feature. Options: `init-project` asks for the commands interactively; or the Planner's first spec in a new project always includes them (the trial does this, R4 of `word-count`). Decide after the trial.
+- **Live trial, continued:** in `triforce-trial`, issues #1 and #2 (`word-count`, #2 blocked by #1) are Ready. Remaining: the Worker taking #1 through to a PR, CI, the Reviewer's review, the stale-approval label, the merge and Done, then #2. Fix whatever the unverified list turns up.
