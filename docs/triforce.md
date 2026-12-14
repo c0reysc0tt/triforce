@@ -23,7 +23,7 @@ You need `git`, `gh` signed in with board access (`gh auth login`, then `gh auth
 
 Keep tokens and API keys out of the repository, issues and pull requests.
 
-`scripts/init-project` sets up the board: one GitHub Project named Triforce on your account, shared by all your projects, with the statuses Ready, In Progress, In Review and Done. It links the repository, creates the `review-approved` and `review-changes` labels, and records the board in `triforce.json`. Run `python3 scripts/triforce setup-board` to do this again later. GitHub moves an issue to Done when it closes, through the board's default "Item closed" workflow; leave that workflow on.
+`scripts/init-project` sets up the board: one GitHub Project named Triforce on your account, shared by all your projects, with the statuses Ready, In Progress, In Review and Done. It links the repository, creates the `review-approved` and `review-changes` labels, and records the board in `triforce.json`. Run `python3 scripts/triforce setup-board` to do this again later. GitHub moves an issue to Done when it closes through the board's "Item closed" workflow, which a board created by a script starts with switched off: turn it on once in the board's Workflows settings (`setup-board` prints the link when it is off).
 
 Open each tool however you like (terminal tabs, a multiplexer, an editor extension) in the project or one of its worktrees. Each tool reads `AGENTS.md`, finds its row in Tool Bindings and takes that role.
 

@@ -326,7 +326,7 @@ class SetupBoard(TriforceTestCase):
         result = self.run_tri("setup-board")
         self.assertOk(result)
         self.assertIn("Created board 'Triforce' (#9)", result.stdout)
-        [gql] = [c for c in self.calls() if c["args"][:2] == ["api", "graphql"]]
+        [gql] = [c for c in self.calls() if c["args"][:2] == ["api", "graphql"] and "mutation" in c["stdin"]]
         names = [o["name"] for o in json.loads(gql["stdin"])["variables"]["options"]]
         self.assertEqual(names, ["Ready", "In Progress", "In Review", "Done"])
         config = json.loads((self.repo / "triforce.json").read_text())
@@ -341,8 +341,22 @@ class SetupBoard(TriforceTestCase):
         self.assertOk(result)
         self.assertIn("Using board", result.stdout)
         self.assertIn("needs Status options Done", result.stderr)
-        self.assertFalse([c for c in self.calls() if c["args"][:2] == ["api", "graphql"]])
+        self.assertFalse([c for c in self.calls() if c["args"][:2] == ["api", "graphql"] and "mutation" in c["stdin"]])
         self.assertEqual(json.loads((self.repo / "triforce.json").read_text())["board"]["number"], 4)
+
+    def test_item_closed_workflow_off_warns(self) -> None:
+        self.state["projects"] = [{"number": 4, "title": "Triforce"}]
+        self.state["workflows"] = [{"name": "Item closed", "enabled": False}]
+        result = self.run_tri("setup-board")
+        self.assertOk(result)
+        self.assertIn('"Item closed" workflow', result.stderr)
+        self.assertIn("https://github.com/users/owner/projects/4/workflows", result.stderr)
+
+    def test_item_closed_workflow_on_is_quiet(self) -> None:
+        self.state["projects"] = [{"number": 4, "title": "Triforce"}]
+        result = self.run_tri("setup-board")
+        self.assertOk(result)
+        self.assertNotIn("Item closed", result.stderr)
 
     def test_missing_project_scope_hint(self) -> None:
         self.state["no_project_scope"] = True

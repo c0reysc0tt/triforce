@@ -53,6 +53,9 @@ if head in (["project", "item-edit"], ["project", "link"], ["label", "create"], 
 if head == ["api", "user"]:
     out({"login": "owner"})
 if head == ["api", "graphql"]:
+    if "workflows" in stdin:
+        nodes = state.get("workflows", [{"name": "Item closed", "enabled": True}])
+        out({"data": {"user": {"projectV2": {"workflows": {"nodes": nodes}}}}})
     out({"data": {}})
 if args and args[0] == "api":
     out({})

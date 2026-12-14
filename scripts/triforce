@@ -381,6 +381,20 @@ def cmd_setup_board(title: str) -> int:
         print(f"Warning: board {title!r} needs Status options {', '.join(missing)}. "
               "Add them in the board's Status field settings.", file=sys.stderr)
 
+    query = ("query($login: String!, $number: Int!) { user(login: $login) { projectV2(number: $number)"
+             " { workflows(first: 50) { nodes { name enabled } } } } }")
+    result = gh("api", "graphql", "--input", "-", check=False,
+                stdin=json.dumps({"query": query, "variables": {"login": login, "number": number}}))
+    try:
+        nodes = json.loads(result.stdout)["data"]["user"]["projectV2"]["workflows"]["nodes"]
+        closed_on = any(n.get("name") == "Item closed" and n.get("enabled") for n in nodes)
+    except (json.JSONDecodeError, KeyError, TypeError):
+        closed_on = None
+    if closed_on is False:
+        print(f"Action needed: turn on the board's \"Item closed\" workflow (set Status to Done) at "
+              f"https://github.com/users/{login}/projects/{number}/workflows so merged issues move to "
+              "Done. GitHub does not let scripts turn it on; once per board is enough.", file=sys.stderr)
+
     slug = repo_slug()
     if gh("project", "link", *board_args(board), "--repo", slug, check=False).returncode != 0:
         print(f"Warning: could not link {slug} to the board; items can still be added.", file=sys.stderr)
