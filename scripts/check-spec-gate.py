@@ -8,6 +8,10 @@ In a gated repository (one containing scripts/check-spec-gate.py):
 Paths outside a gated repository are allowed. Each target is judged by the
 worktree that contains it, so linked worktrees work.
 
+Template mode: in the Triforce template repository itself (.triforce/TEMPLATE.md
+exists and origin is its template_repo) every edit is allowed. A copy with any
+other origin is gated, and block messages say to run scripts/init-project.
+
 Input: hook JSON on stdin, or `--path <paths...>`. Exit 2 blocks the edit.
 See specs/spec-gate/ for the full rule.
 """
@@ -25,6 +29,13 @@ FREE_DIRS = ("specs", "docs")
 SPEC_FILES = ("requirements.md", "design.md", "tasks.md")
 BRANCH_RE = re.compile(r"^feat/(\d+)-([a-z0-9][a-z0-9-]*)$")
 GATE_MARKER = Path("scripts") / "check-spec-gate.py"
+TEMPLATE_MARKER = Path(".triforce") / "TEMPLATE.md"
+TEMPLATE_REPO_RE = re.compile(r"^template_repo:\s*(\S+)\s*$", re.MULTILINE)
+GITHUB_SLUG_RE = re.compile(r"github\.com[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
+INIT_HINT = (
+    " This repository still has the Triforce template marker: run"
+    " scripts/init-project to finish setting it up."
+)
 PATH_KEYS = ("file_path", "filePath", "path", "notebook_path", "notebookPath")
 PATCH_KEYS = ("patchText", "patch", "command")
 PATCH_MARKERS = (
@@ -79,10 +90,34 @@ def missing_spec_files(root: Path, slug: str) -> list[str]:
     return missing
 
 
+def github_slug(url: str) -> str | None:
+    match = GITHUB_SLUG_RE.search(url.strip())
+    return match.group(1).lower() if match else None
+
+
+def template_state(root: Path) -> str:
+    """Return "template", "uninitialised" (marker in a copy) or "project"."""
+    marker = root / TEMPLATE_MARKER
+    if not marker.is_file():
+        return "project"
+    try:
+        found = TEMPLATE_REPO_RE.search(marker.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        found = None
+    origin = git(root, "remote", "get-url", "origin")
+    if found and origin.returncode == 0 and github_slug(origin.stdout) == found.group(1).lower():
+        return "template"
+    return "uninitialised"
+
+
 def check(target: Path) -> None:
     root = worktree_root(target)
     if root is None or not (root / GATE_MARKER).is_file():
         return
+    state = template_state(root)
+    if state == "template":
+        return
+    hint = INIT_HINT if state == "uninitialised" else ""
     relative = target.relative_to(root)
     if relative.parts and relative.parts[0] in FREE_DIRS:
         return
@@ -94,14 +129,14 @@ def check(target: Path) -> None:
         raise Blocked(
             f"{relative} is outside specs/ and docs/, and {root.name} is on {shown}. "
             "Code changes need a feat/<issue>-<slug> branch (ideally its own worktree) "
-            "with a complete specs/<slug>/."
+            f"with a complete specs/<slug>/.{hint}"
         )
 
     missing = missing_spec_files(root, match.group(2))
     if missing:
         raise Blocked(
             f"branch {branch} needs a complete spec before editing {relative}. "
-            f"Missing or blank: {', '.join(missing)}. Run the spec workflow first."
+            f"Missing or blank: {', '.join(missing)}. Run the spec workflow first.{hint}"
         )
 
 

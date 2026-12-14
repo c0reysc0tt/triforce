@@ -11,7 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "check-spec-gate.py"
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "check-spec-gate.py"
 SPEC_FILES = ("requirements.md", "design.md", "tasks.md")
 
 
@@ -216,6 +217,108 @@ class Inputs(GateTestCase):
 
     def test_path_mode_with_no_paths_blocked(self) -> None:
         self.assertBlocked(self.run_paths())
+
+
+TEMPLATE_SLUG = "owner/template-repo"
+
+
+class TemplateMode(GateTestCase):
+    def mark_template(self, repo: Path, slug: str = TEMPLATE_SLUG) -> None:
+        marker = repo / ".triforce" / "TEMPLATE.md"
+        marker.parent.mkdir(exist_ok=True)
+        marker.write_text(f"---\ntemplate_repo: {slug}\n---\n\n# Template\n")
+
+    def set_origin(self, url: str) -> None:
+        git(self.repo, "remote", "add", "origin", url)
+
+    def test_template_origin_allows_code_on_main(self) -> None:
+        self.mark_template(self.repo)
+        self.set_origin("placeholder")
+        for url in (
+            "git@github.com:owner/template-repo.git",
+            "https://github.com/owner/template-repo",
+            "https://github.com/Owner/Template-Repo.git",
+            "ssh://git@github.com/owner/template-repo.git",
+        ):
+            with self.subTest(url=url):
+                git(self.repo, "remote", "set-url", "origin", url)
+                self.assertAllowed(self.edit(self.repo / "src" / "app.py"))
+
+    def test_copy_with_other_origin_is_gated_with_hint(self) -> None:
+        self.mark_template(self.repo)
+        self.set_origin("git@github.com:owner/new-project.git")
+        self.assertBlocked(self.edit(self.repo / "src" / "app.py"), "main", "scripts/init-project")
+
+    def test_similar_repo_name_is_not_template(self) -> None:
+        self.mark_template(self.repo)
+        self.set_origin("git@github.com:owner/template-repo-copy.git")
+        self.assertBlocked(self.edit(self.repo / "src" / "app.py"), "scripts/init-project")
+
+    def test_copy_without_origin_is_gated(self) -> None:
+        self.mark_template(self.repo)
+        self.assertBlocked(self.edit(self.repo / "src" / "app.py"), "scripts/init-project")
+
+    def test_marker_without_template_repo_is_gated(self) -> None:
+        marker = self.repo / ".triforce" / "TEMPLATE.md"
+        marker.parent.mkdir()
+        marker.write_text("# no front matter\n")
+        self.set_origin("git@github.com:owner/template-repo.git")
+        self.assertBlocked(self.edit(self.repo / "src" / "app.py"), "scripts/init-project")
+
+    def test_initialised_project_has_no_hint(self) -> None:
+        self.set_origin("git@github.com:owner/new-project.git")
+        result = self.edit(self.repo / "src" / "app.py")
+        self.assertBlocked(result, "main")
+        self.assertNotIn("init-project", result.stderr)
+
+
+class InitProject(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = self.tmp / "my-app"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q")
+        (self.repo / "scripts").mkdir()
+        shutil.copy(ROOT / "scripts" / "init-project", self.repo / "scripts" / "init-project")
+        shutil.copytree(ROOT / ".triforce", self.repo / ".triforce",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        (self.repo / "README.md").write_text("# Triforce template\n")
+
+    def run_init(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", "scripts/init-project", *args], cwd=self.repo,
+                              capture_output=True, text=True)
+
+    def template_repo(self) -> str:
+        text = (ROOT / ".triforce" / "TEMPLATE.md").read_text()
+        return text.split("template_repo:", 1)[1].split()[0]
+
+    def test_refuses_in_template(self) -> None:
+        git(self.repo, "remote", "add", "origin", f"git@github.com:{self.template_repo()}.git")
+        result = self.run_init()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("template", result.stderr)
+        self.assertTrue((self.repo / ".triforce" / "TEMPLATE.md").exists())
+
+    def test_initialises_copy(self) -> None:
+        git(self.repo, "remote", "add", "origin", "git@github.com:someone/my-app.git")
+        result = self.run_init()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.repo / ".triforce").exists())
+        readme = (self.repo / "README.md").read_text()
+        self.assertTrue(readme.startswith("# my-app\n"))
+        self.assertIn("docs/triforce.md", readme)
+        self.assertIn("Project Commands", result.stdout)
+
+    def test_name_argument(self) -> None:
+        self.assertEqual(self.run_init("Shiny App").returncode, 0)
+        self.assertTrue((self.repo / "README.md").read_text().startswith("# Shiny App\n"))
+
+    def test_second_run_reports_done(self) -> None:
+        self.assertEqual(self.run_init().returncode, 0)
+        result = self.run_init()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already", result.stderr)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Turn a fresh copy of the Triforce template into a project.
+# Usage: bash scripts/init-project [project name]   (default: folder name)
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+marker=.triforce/TEMPLATE.md
+
+if [[ ! -f $marker ]]; then
+  echo "init-project: $marker not found, so this project is already initialised." >&2
+  exit 1
+fi
+
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+template=$(sed -n 's/^template_repo:[[:space:]]*//p' "$marker" | head -n 1 | tr -d '[:space:]')
+origin=$(git remote get-url origin 2>/dev/null || true)
+slug=$(printf '%s' "$origin" | sed -E 's#^.*github\.com[:/]+##; s#\.git$##; s#/$##')
+if [[ -n $template && -n $origin && $(lower "$slug") == $(lower "$template") ]]; then
+  echo "init-project: origin is the template repository ($template). Run this in a project created from the template, not in the template itself." >&2
+  exit 1
+fi
+
+name=${1:-$(basename "$root")}
+
+rm -rf .triforce
+cat > README.md <<EOF
+# $name
+
+This project uses the Triforce workflow: Claude Code plans, OpenCode implements, and Codex reviews, with GitHub issues and pull requests carrying every handoff. See [docs/triforce.md](docs/triforce.md) for tool setup and the workflow, and [AGENTS.md](AGENTS.md) for the rules every agent follows.
+EOF
+
+cat <<EOF
+Initialised $name from the Triforce template.
+
+Next steps:
+  1. Fill in the Project Commands table in AGENTS.md (format, lint, tests, build).
+  2. Set up the tools as described in docs/triforce.md.
+  3. Review and commit:  git add -A && git commit -m "Initialise project from Triforce template"
+EOF

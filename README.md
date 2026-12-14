@@ -1,27 +1,24 @@
 # Triforce
 
-Triforce is a spec-driven solo development setup. Claude Code plans the work, OpenCode implements scoped tasks, and Codex performs an independent review. You approve the spec and decide what to merge on GitHub.
+A project template for spec-driven, Agile-style solo development with three AI coding tools in fixed roles: Claude Code plans and writes specs with you, OpenCode implements issues, and Codex reviews pull requests. GitHub issues, pull requests, comments and CI carry every handoff, and you decide what merges.
 
-## Setup
-
-Install `tmux`, `gh`, `python3`, `claude`, `opencode`, and `codex` and make them available on your PATH. Authenticate `gh` for issue tracking and GitHub access. Sign in to each AI CLI on the machine where you run the launcher.
-
-1. **Claude Code (Claude Pro)** — Start `claude`, run `/login`, and sign in with your Claude account. [Claude Code authentication](https://code.claude.com/docs/en/authentication)
-2. **OpenCode (OpenCode Go)** — Subscribe to Go in the OpenCode Console. Start `opencode`, run `/connect`, select OpenCode, and sign in. Use `/models` to confirm your Go models are available. [OpenCode Go setup](https://opencode.ai/docs/console/go/#how-it-works)
-3. **Codex (ChatGPT Plus)** — Run `codex login` and complete browser sign-in with your ChatGPT account. Check the active authentication method with `codex login status`. [Codex authentication](https://developers.openai.com/codex/auth)
-
-The launcher uses the credentials saved by each CLI. Keep tokens and API keys out of the repository, issue text, and handoff notes.
-
-From the repository root, open the three tmux windows:
+## Start a project
 
 ```sh
-bash scripts/triforce-cli
+gh repo create <name> --private --template c0reysc0tt/triforce --clone
+cd <name>
+bash scripts/init-project
 ```
 
-## Workflow
+`init-project` removes the template's own files (`.triforce/`), writes a starter README and lists the remaining steps: fill in the Project Commands table in `AGENTS.md` and set up the tools as described in [docs/triforce.md](docs/triforce.md).
 
-1. Use **1-TPO-Claude** to agree on requirements, design, and tasks under `specs/<slug>/` and track the approved work in a GitHub issue.
-2. Use **2-Worker-Go** to implement the scoped tasks. The launcher starts in your current directory, so verify the worker is in the isolated `feat/<issue>-<slug>` worktree before assigning implementation.
-3. Use **3-Review-Codex** to review the issue, approved spec, intended base, and exact implementation commit. Explicitly ask Codex to delegate to `reviewer` for the spec-aware review. Use native `/review` for standard diff review. Keep findings in the Codex session and handle GitHub approval and merge yourself.
+## What a project gets
 
-See [AGENTS.md](AGENTS.md) for project rules and [docs/](docs/) for agent-maintained context and known gaps.
+- [AGENTS.md](AGENTS.md): the rules all three tools follow, and the project's commands.
+- A spec gate (`scripts/check-spec-gate.py`) wired into the edit tools of all three tools: code changes need a `feat/<issue>-<slug>` branch with a complete `specs/<slug>/`.
+- Role profiles: the Claude planner (`.claude/agents/tpo.md`), the OpenCode worker (`.opencode/agents/worker.md`) and the Codex reviewer (`.codex/agents/reviewer.toml`), plus the shared spec workflow skill (`.agents/skills/spec-workflow/`).
+- `scripts/triforce-cli`, which opens the three tools in one tmux session.
+
+## Working on the template
+
+See [.triforce/TEMPLATE.md](.triforce/TEMPLATE.md).

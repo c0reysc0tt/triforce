@@ -2,7 +2,7 @@
 
 ## Context
 
-The current gate (`scripts/check-spec-gate.py`) passes once any non-empty Markdown file exists under `specs/`, so after the first feature it allows every edit. It also blocks edits outside the repository (Claude memory, scratch files) and edits in linked worktrees. `AGENTS.md` describes a narrower rule (`src/`, `app/`, `lib/`) than the gate enforces and names no commands for agents to verify their work.
+The spec gate keeps agents from changing a project's code outside the workflow in `AGENTS.md`. It runs on the edit tools of Claude Code, Codex and OpenCode, judges each target file, and either allows the edit or blocks it with a message that says what is missing. In the Triforce template repository itself it is switched off (template mode), so the template can be built directly on `main`.
 
 ## User stories
 
@@ -24,13 +24,15 @@ The current gate (`scripts/check-spec-gate.py`) passes once any non-empty Markdo
 9. WHEN the target is in a linked Git worktree THE SYSTEM SHALL evaluate that worktree's branch and specs, not the checkout the hook script runs from.
 10. THE SYSTEM SHALL accept input as Claude Code / Codex hook JSON on stdin and as `--path <paths...>` arguments (OpenCode plugin), with the same decisions.
 11. `AGENTS.md` SHALL describe the rule in criteria 1–5, name the Codex `reviewer` agent for sign-off, and contain a Project Commands section listing fast checks and the full test command.
+12. WHEN `.triforce/TEMPLATE.md` exists in a worktree AND its `template_repo:` line names the GitHub repository that `origin` points to (any URL form, case-insensitive) THE SYSTEM SHALL allow every edit in that worktree (template mode).
+13. WHEN `.triforce/TEMPLATE.md` exists AND `origin` is missing or names any other repository THE SYSTEM SHALL apply criteria 1–9 and add to every block message an instruction to run `scripts/init-project`.
 
 ## Non-goals
 
 - Intercepting writes made through shell commands. The gate guards edit tools only; `AGENTS.md` forbids using the shell to get around it.
 - Checking that the issue number exists on GitHub (keeps the hook offline and fast).
 - Size tiers or a fast path for trivial changes (separate spec).
-- Automating handoffs, the Kanban board, or CI (separate spec).
+- Automating handoffs, the Kanban board, or CI (see `../agent-workflow.md`).
 
 ## Edge cases
 
