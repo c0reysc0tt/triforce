@@ -1,8 +1,7 @@
 {
-  "$schema": "https://opencode.ai",
+  "$schema": "https://opencode.ai/config.json",
   "agent": {
     "worker": {
-      "model": "opencode-go/deepseek-v4.1-pro",
       "temperature": 0.2
     }
   }

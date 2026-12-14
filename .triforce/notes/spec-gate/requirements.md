@@ -23,7 +23,7 @@ The spec gate keeps agents from changing a project's code outside the workflow i
 8. WHEN hook input is empty, is not JSON, or names no target path THE SYSTEM SHALL block the edit.
 9. WHEN the target is in a linked Git worktree THE SYSTEM SHALL evaluate that worktree's branch and specs, not the checkout the hook script runs from.
 10. THE SYSTEM SHALL accept input as Claude Code / Codex hook JSON on stdin and as `--path <paths...>` arguments (OpenCode plugin), with the same decisions.
-11. `AGENTS.md` SHALL describe the rule in criteria 1–5, name the Codex `reviewer` agent for sign-off, and contain a Project Commands section listing fast checks and the full test command.
+11. `AGENTS.md` SHALL describe the rule in criteria 1–5, name the Reviewer role for sign-off, and contain a Project Commands section listing fast checks and the full test command.
 12. WHEN `.triforce/TEMPLATE.md` exists in a worktree AND its `template_repo:` line names the GitHub repository that `origin` points to (any URL form, case-insensitive) THE SYSTEM SHALL allow every edit in that worktree (template mode).
 13. WHEN `.triforce/TEMPLATE.md` exists AND `origin` is missing or names any other repository THE SYSTEM SHALL apply criteria 1–9 and add to every block message an instruction to run `scripts/init-project`.
 

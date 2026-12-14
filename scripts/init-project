@@ -27,7 +27,7 @@ rm -rf .triforce
 cat > README.md <<EOF
 # $name
 
-This project uses the Triforce workflow: Claude Code plans, OpenCode implements, and Codex reviews, with GitHub issues and pull requests carrying every handoff. See [docs/triforce.md](docs/triforce.md) for tool setup and the workflow, and [AGENTS.md](AGENTS.md) for the rules every agent follows.
+This project uses the Triforce workflow: a Planner, a Worker and a Reviewer, each an AI agent on its own tool, with GitHub issues and pull requests carrying every handoff. See [docs/triforce.md](docs/triforce.md) for setup and the workflow, and [AGENTS.md](AGENTS.md) for the rules, roles and tool bindings.
 EOF
 
 cat <<EOF
@@ -35,6 +35,6 @@ Initialised $name from the Triforce template.
 
 Next steps:
   1. Fill in the Project Commands table in AGENTS.md (format, lint, tests, build).
-  2. Set up the tools as described in docs/triforce.md.
+  2. Set up a tool for each role as described in docs/triforce.md.
   3. Review and commit:  git add -A && git commit -m "Initialise project from Triforce template"
 EOF

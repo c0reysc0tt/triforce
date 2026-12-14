@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Spec gate for agent edit tools (Claude Code, Codex, OpenCode).
+"""Spec gate for the file edits of every agent tool in AGENTS.md Tool Bindings.
 
 In a gated repository (one containing scripts/check-spec-gate.py):
 - edits under specs/ and docs/ are allowed on any branch;

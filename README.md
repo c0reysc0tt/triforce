@@ -1,6 +1,6 @@
 # Triforce
 
-A project template for spec-driven, Agile-style solo development with three AI coding tools in fixed roles: Claude Code plans and writes specs with you, OpenCode implements issues, and Codex reviews pull requests. GitHub issues, pull requests, comments and CI carry every handoff, and you decide what merges.
+A project template for spec-driven, Agile-style solo development with three AI agents in fixed roles, each on its own tool and subscription: a Planner writes specs with you, a Worker implements issues, and a Reviewer reviews pull requests (by default Claude Code, OpenCode and Codex). GitHub issues, pull requests, comments and CI carry every handoff, and you decide what merges.
 
 ## Start a project
 
@@ -14,10 +14,9 @@ bash scripts/init-project
 
 ## What a project gets
 
-- [AGENTS.md](AGENTS.md): the rules all three tools follow, and the project's commands.
-- A spec gate (`scripts/check-spec-gate.py`) wired into the edit tools of all three tools: code changes need a `feat/<issue>-<slug>` branch with a complete `specs/<slug>/`.
-- Role profiles: the Claude planner (`.claude/agents/tpo.md`), the OpenCode worker (`.opencode/agents/worker.md`) and the Codex reviewer (`.codex/agents/reviewer.toml`), plus the shared spec workflow skill (`.agents/skills/spec-workflow/`).
-- `scripts/triforce-cli`, which opens the three tools in one tmux session.
+- [AGENTS.md](AGENTS.md): the rules every agent follows, the roles and which tool holds each, and the project's commands.
+- A spec gate (`scripts/check-spec-gate.py`) wired into each tool's file edits: code changes need a `feat/<issue>-<slug>` branch with a complete `specs/<slug>/`.
+- A role profile for each default tool (`.claude/agents/tpo.md`, `.opencode/agents/worker.md`, `.codex/agents/reviewer.toml`) and the shared spec workflow skill (`.agents/skills/spec-workflow/`). [docs/triforce.md](docs/triforce.md) explains how to give a role to a different tool.
 
 ## Working on the template
 

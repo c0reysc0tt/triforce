@@ -4,7 +4,7 @@ template_repo: c0reysc0tt/triforce
 
 # Working on the Triforce template
 
-This repository is the Triforce template source. The lifecycle in `AGENTS.md` (specs, issues, feature worktrees, PRs, Codex sign-off) applies to projects created from the template, not to the template itself.
+This repository is the Triforce template source. The lifecycle in `AGENTS.md` (specs, issues, feature worktrees, PRs, Reviewer sign-off) applies to projects created from the template, not to the template itself.
 
 ## Rules for the template
 
@@ -12,21 +12,22 @@ This repository is the Triforce template source. The lifecycle in `AGENTS.md` (s
 - The spec gate allows every edit here: `scripts/check-spec-gate.py` switches off while this file exists and `origin` is the `template_repo` above. In a copy with any other `origin` the gate stays on and tells the owner to run `scripts/init-project`.
 - Keep shipped files generic. Anything about building the template lives under `.triforce/`, which `scripts/init-project` deletes. `specs/` stays empty and `docs/README.md` stays a starter.
 - Write documents as descriptions of how the system works, without before/after framing.
+- Stay tool-agnostic: shipped files name roles (Planner, Worker, Reviewer), not tools, except the Tool Bindings table in `AGENTS.md` and each tool's own config files. Do not prescribe how the Owner opens or arranges their tools.
 - Before committing, run the template checks below and keep them passing.
 
 ## Template checks
 
 | Purpose | Command |
 | --- | --- |
-| Lint | `python3 -m py_compile scripts/check-spec-gate.py .triforce/tests/*.py && bash -n scripts/triforce-cli scripts/init-project` |
+| Lint | `python3 -m py_compile scripts/check-spec-gate.py .triforce/tests/*.py && bash -n scripts/init-project` |
 | Tests | `python3 -m unittest discover -s .triforce/tests` |
 
 ## Layout
 
 | Path | Ships to projects | Purpose |
 | --- | --- | --- |
-| `AGENTS.md`, `.agents/`, `.claude/`, `.codex/`, `.opencode/`, `opencode.jsonc` | yes | Rules, roles, skills and hooks for the three tools |
-| `scripts/` | yes | Spec gate, launcher, `init-project` |
+| `AGENTS.md`, `.agents/`, `.claude/`, `.codex/`, `.opencode/`, `opencode.jsonc` | yes | Rules, roles, tool bindings, role profiles, skills and spec gate hooks |
+| `scripts/` | yes | Spec gate, `init-project` |
 | `docs/` | yes | `README.md` starter and `triforce.md` (tool setup and workflow) |
 | `specs/` | yes (empty) | Project specs |
 | `README.md` | replaced by `init-project` | Template introduction |
