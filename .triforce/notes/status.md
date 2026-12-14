@@ -25,4 +25,6 @@ What the template does, what has been verified, and what is left. Design notes: 
 ## To do
 
 - **Project Commands on day one.** `init-project` tells the Owner to fill in Project Commands, but `AGENTS.md` is gated on `main`, so an agent cannot do it outside a feature. Options: `init-project` asks for the commands interactively; or the Planner's first spec in a new project always includes them (the trial does this, R4 of `word-count`). Decide after the trial.
+- **Spec updates reaching open branches.** `triforce start` rebases onto the feature branch's remote only, so a spec fix pushed to the default branch during review is not in the Worker's worktree (trial: PR #3, design fix b6eeed7). Fix: `start` merges the default branch into the feature branch when it is behind, and the Worker profile says to re-read the spec after `start`.
+- **CI box in the PR description.** The Worker leaves "CI `check full`" unticked after `triforce ci` passes (trial PR #3). Fix: the Worker profile ticks it, or the PR template drops the CI line since GitHub already shows CI.
 - **Live trial, continued:** in `triforce-trial`, issues #1 and #2 (`word-count`, #2 blocked by #1) are Ready. Remaining: the Worker taking #1 through to a PR, CI, the Reviewer's review, the stale-approval label, the merge and Done, then #2. Fix whatever the unverified list turns up.
