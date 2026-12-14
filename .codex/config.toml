@@ -1,0 +1,6 @@
+# Codex holds the Reviewer role (see Tool Bindings in AGENTS.md). The Reviewer
+# needs network access for gh. Its role profile limits it to reviewing.
+sandbox_mode = "workspace-write"
+
+[sandbox_workspace_write]
+network_access = true

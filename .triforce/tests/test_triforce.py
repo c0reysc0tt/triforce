@@ -1,0 +1,342 @@
+"""Tests for scripts/triforce, with a fake gh and real Git repositories."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from test_check_spec_gate import ROOT, git
+
+TRIFORCE = ROOT / "scripts" / "triforce"
+FAKE_GH = Path(__file__).resolve().parent / "fake_gh.py"
+OPTIONS = [{"id": f"OPT_{n}", "name": n} for n in ("Ready", "In Progress", "In Review", "Done")]
+STATUS_FIELD = {"id": "FIELD_STATUS", "name": "Status", "type": "ProjectV2SingleSelectField", "options": OPTIONS}
+AGENTS = """# Rules
+
+## Project Commands
+| Purpose | Command |
+| --- | --- |
+| Install / setup | _not set_ |
+| Format check | `true` |
+| Lint (fast) | `echo lint-ran \\| cat` |
+| Unit tests (fast) | {unit} |
+| Full test suite | `true` |
+| Build / run | _not set_ |
+
+## Next section
+| Format check | `false` |
+"""
+
+
+def item(number: int, status: str, repo: str = "owner/app") -> dict:
+    return {"id": f"ITEM_{number}", "status": status,
+            "content": {"type": "Issue", "number": number,
+                        "url": f"https://github.com/{repo}/issues/{number}"}}
+
+
+class TriforceTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.origin = self.tmp / "origin.git"
+        git(self.tmp, "init", "-q", "--bare", str(self.origin))
+        self.repo = self.tmp / "app"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q")
+        (self.repo / "AGENTS.md").write_text(AGENTS.format(unit="`true`"))
+        (self.repo / "triforce.json").write_text(json.dumps({"board": {"owner": "owner", "number": 3}}))
+        spec = self.repo / "specs" / "widget"
+        spec.mkdir(parents=True)
+        for name in ("requirements.md", "design.md", "tasks.md"):
+            (spec / name).write_text(f"# {name}\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "init")
+        git(self.repo, "remote", "add", "origin", str(self.origin))
+        git(self.repo, "push", "-q", "-u", "origin", "main")
+        git(self.repo, "remote", "set-head", "origin", "main")
+        self.state = {
+            "repo": "owner/app",
+            "fields": [STATUS_FIELD],
+            "issues": {"7": {"state": "OPEN", "title": "Widget", "body": "Spec: specs/widget/\nImplements R1"}},
+            "items": [],
+        }
+        self.log = self.tmp / "gh.log"
+
+    def run_tri(self, *args: str, stdin: str | None = None, cwd: Path | None = None,
+                env: dict | None = None) -> subprocess.CompletedProcess:
+        state_file = self.tmp / "state.json"
+        state_file.write_text(json.dumps(self.state))
+        full_env = {**os.environ, "TRIFORCE_GH": str(FAKE_GH), "FAKE_GH_STATE": str(state_file),
+                    "FAKE_GH_LOG": str(self.log), "TRIFORCE_CI_APPEAR_SECONDS": "0", **(env or {})}
+        return subprocess.run([sys.executable, str(TRIFORCE), *args], cwd=cwd or self.repo,
+                              capture_output=True, text=True, input=stdin, env=full_env)
+
+    def calls(self) -> list[dict]:
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def edits(self) -> list[list[str]]:
+        return [c["args"] for c in self.calls() if c["args"][:2] == ["project", "item-edit"]]
+
+    def assertOk(self, result: subprocess.CompletedProcess) -> None:
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+
+class Status(TriforceTestCase):
+    def test_sets_status_option(self) -> None:
+        result = self.run_tri("status", "7", "in", "review")
+        self.assertOk(result)
+        self.assertIn("#7 -> In Review", result.stdout)
+        [edit] = self.edits()
+        self.assertEqual(edit[edit.index("--single-select-option-id") + 1], "OPT_In Review")
+        self.assertEqual(edit[edit.index("--id") + 1], "ITEM_7")
+
+    def test_unknown_status(self) -> None:
+        result = self.run_tri("status", "7", "Blocked")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unknown status", result.stderr)
+
+    def test_board_without_option(self) -> None:
+        self.state["fields"] = [{**STATUS_FIELD, "options": OPTIONS[:1]}]
+        result = self.run_tri("status", "7", "Done")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no 'Done' option", result.stderr)
+
+    def test_no_board_configured(self) -> None:
+        (self.repo / "triforce.json").write_text('{"board": null}')
+        result = self.run_tri("status", "7", "Ready")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("setup-board", result.stderr)
+
+
+class Next(TriforceTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.state["items"] = [item(5, "In Progress"), item(3, "Ready"), item(4, "Ready"),
+                               item(1, "Ready", repo="owner/other"), item(6, "Ready")]
+        self.state["issues"].update({
+            "2": {"state": "OPEN", "body": ""},
+            "3": {"state": "OPEN", "body": "Spec: specs/widget/\nBlocked by #2"},
+            "4": {"state": "OPEN", "body": "Spec: specs/widget/"},
+            "6": {"state": "OPEN", "body": "Spec: specs/widget/"},
+        })
+
+    def test_skips_blocked_and_picks_oldest(self) -> None:
+        result = self.run_tri("next")
+        self.assertOk(result)
+        self.assertEqual(result.stdout.strip(), "4")
+        self.assertIn("#3 is Ready but blocked by #2", result.stderr)
+
+    def test_unblocked_once_blocker_closes(self) -> None:
+        self.state["issues"]["2"]["state"] = "CLOSED"
+        self.assertEqual(self.run_tri("next").stdout.strip(), "3")
+
+    def test_skips_closed_issue(self) -> None:
+        self.state["issues"]["2"]["state"] = "CLOSED"
+        self.state["issues"]["3"]["state"] = "CLOSED"
+        self.assertEqual(self.run_tri("next").stdout.strip(), "4")
+
+    def test_none_ready(self) -> None:
+        self.state["items"] = [item(5, "In Progress")]
+        result = self.run_tri("next")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("No Ready issue", result.stderr)
+
+
+class Start(TriforceTestCase):
+    def worktree(self) -> Path:
+        return self.tmp / "app.worktrees" / "feat" / "7-widget"
+
+    def test_creates_worktree_and_claims(self) -> None:
+        result = self.run_tri("start", "7")
+        self.assertOk(result)
+        path = self.worktree()
+        self.assertIn(str(path), result.stdout)
+        self.assertEqual(git(path, "branch", "--show-current"), "feat/7-widget")
+        [edit] = self.edits()
+        self.assertIn("OPT_In Progress", edit)
+
+    def test_new_branch_does_not_track_main(self) -> None:
+        self.assertOk(self.run_tri("start", "7"))
+        tracking = subprocess.run(["git", "config", "--get", "branch.feat/7-widget.remote"],
+                                  cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(tracking.returncode, 0)
+
+    def test_reuses_worktree(self) -> None:
+        self.assertOk(self.run_tri("start", "7"))
+        self.assertOk(self.run_tri("start", "7"))
+        self.assertEqual(len(self.edits()), 2)
+
+    def test_rebases_onto_pushed_commits(self) -> None:
+        self.assertOk(self.run_tri("start", "7"))
+        path = self.worktree()
+        git(path, "push", "-q", "origin", "feat/7-widget")
+        other = self.tmp / "owner-clone"
+        git(self.tmp, "clone", "-q", "--branch", "feat/7-widget", str(self.origin), str(other))
+        (other / "owner.txt").write_text("owner change\n")
+        git(other, "add", "-A")
+        git(other, "commit", "-q", "-m", "owner change")
+        git(other, "push", "-q")
+        self.assertOk(self.run_tri("start", "7"))
+        self.assertTrue((path / "owner.txt").exists())
+
+    def test_existing_remote_branch_is_tracked(self) -> None:
+        other = self.tmp / "owner-clone"
+        git(self.tmp, "clone", "-q", str(self.origin), str(other))
+        git(other, "switch", "-q", "-c", "feat/7-widget")
+        (other / "owner.txt").write_text("x\n")
+        git(other, "add", "-A")
+        git(other, "commit", "-q", "-m", "owner start")
+        git(other, "push", "-q", "-u", "origin", "feat/7-widget")
+        self.assertOk(self.run_tri("start", "7"))
+        self.assertTrue((self.worktree() / "owner.txt").exists())
+
+    def test_issue_without_spec_path(self) -> None:
+        self.state["issues"]["7"]["body"] = "no spec here"
+        result = self.run_tri("start", "7")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("names no spec folder", result.stderr)
+
+    def test_spec_not_on_default_branch(self) -> None:
+        self.state["issues"]["7"]["body"] = "Spec: specs/gizmo/"
+        result = self.run_tri("start", "7")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("specs/gizmo/ is incomplete", result.stderr)
+        self.assertEqual(self.edits(), [])
+
+    def test_closed_issue(self) -> None:
+        self.state["issues"]["7"]["state"] = "CLOSED"
+        self.assertIn("not open", self.run_tri("start", "7").stderr)
+
+    def test_works_from_inside_a_worktree(self) -> None:
+        self.assertOk(self.run_tri("start", "7"))
+        self.assertOk(self.run_tri("start", "7", cwd=self.worktree()))
+
+
+class Check(TriforceTestCase):
+    def test_fast_runs_set_commands(self) -> None:
+        result = self.run_tri("check", "fast")
+        self.assertOk(result)
+        self.assertIn("lint-ran", result.stdout)
+        self.assertIn("3 run, 0 not set", result.stdout)
+
+    def test_failure_reported(self) -> None:
+        (self.repo / "AGENTS.md").write_text(AGENTS.format(unit="`false`"))
+        result = self.run_tri("check", "fast")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("FAILED: unit tests (fast)", result.stderr)
+
+    def test_not_set_is_skipped(self) -> None:
+        (self.repo / "AGENTS.md").write_text(AGENTS.format(unit="_not set_"))
+        result = self.run_tri("check", "fast", env={"GITHUB_ACTIONS": "true"})
+        self.assertOk(result)
+        self.assertIn("unit tests (fast): not set", result.stdout)
+        self.assertIn("::warning::", result.stdout)
+
+    def test_setup_with_nothing_set(self) -> None:
+        self.assertIn("0 run, 1 not set", self.run_tri("check", "setup").stdout)
+
+    def test_template_agents_md_parses(self) -> None:
+        shutil.copy(ROOT / "AGENTS.md", self.repo / "AGENTS.md")
+        result = self.run_tri("check", "full")
+        self.assertOk(result)
+        self.assertIn("0 run, 3 not set", result.stdout)
+
+
+class CI(TriforceTestCase):
+    def test_pass(self) -> None:
+        self.assertOk(self.run_tri("ci", "12"))
+
+    def test_fail(self) -> None:
+        self.state.update(checks_output="build\tfail", checks_rc=1)
+        self.assertEqual(self.run_tri("ci", "12").returncode, 1)
+
+    def test_no_checks(self) -> None:
+        self.state.update(checks_output="no checks reported on the 'x' branch", checks_rc=1)
+        result = self.run_tri("ci", "12")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("No CI checks", result.stderr)
+
+
+class Review(TriforceTestCase):
+    HEAD = "abcdef1234567890"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.state["head"] = self.HEAD
+
+    def test_approve_posts_review_and_label(self) -> None:
+        comments = self.tmp / "comments.json"
+        comments.write_text(json.dumps([{"path": "src/a.py", "line": 3, "body": "nit"}]))
+        result = self.run_tri("review", "12", "--verdict", "approve", "--sha", "abcdef1",
+                              "--body-file", "-", "--comments", str(comments), stdin="Looks good.\n")
+        self.assertOk(result)
+        [post] = [c for c in self.calls() if c["args"][:3] == ["api", "--method", "POST"]]
+        payload = json.loads(post["stdin"])
+        self.assertEqual(payload["event"], "COMMENT")
+        self.assertEqual(payload["commit_id"], self.HEAD)
+        self.assertTrue(payload["body"].endswith(f"Verdict: APPROVE\nReviewed head: {self.HEAD}"))
+        self.assertEqual(payload["comments"][0]["side"], "RIGHT")
+        [edit] = [c["args"] for c in self.calls() if c["args"][:2] == ["pr", "edit"]]
+        self.assertEqual(edit[edit.index("--add-label") + 1], "review-approved")
+        self.assertEqual(edit[edit.index("--remove-label") + 1], "review-changes")
+
+    def test_changes_label(self) -> None:
+        self.assertOk(self.run_tri("review", "12", "--verdict", "changes", "--sha", self.HEAD,
+                                   "--body-file", "-", stdin="Fix it."))
+        [edit] = [c["args"] for c in self.calls() if c["args"][:2] == ["pr", "edit"]]
+        self.assertEqual(edit[edit.index("--add-label") + 1], "review-changes")
+
+    def test_stale_sha_refused(self) -> None:
+        result = self.run_tri("review", "12", "--verdict", "approve", "--sha", "1234567",
+                              "--body-file", "-", stdin="ok")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Review the new commits", result.stderr)
+        self.assertFalse([c for c in self.calls() if c["args"][0] == "api" and "POST" in c["args"]])
+
+    def test_empty_body_refused(self) -> None:
+        result = self.run_tri("review", "12", "--verdict", "approve", "--sha", self.HEAD,
+                              "--body-file", "-", stdin="  ")
+        self.assertIn("empty", result.stderr)
+
+
+class SetupBoard(TriforceTestCase):
+    def test_creates_board_with_statuses(self) -> None:
+        self.state["fields"] = [{**STATUS_FIELD, "options": [{"id": "x", "name": "Todo"}]}]
+        result = self.run_tri("setup-board")
+        self.assertOk(result)
+        self.assertIn("Created board 'Triforce' (#9)", result.stdout)
+        [gql] = [c for c in self.calls() if c["args"][:2] == ["api", "graphql"]]
+        names = [o["name"] for o in json.loads(gql["stdin"])["variables"]["options"]]
+        self.assertEqual(names, ["Ready", "In Progress", "In Review", "Done"])
+        config = json.loads((self.repo / "triforce.json").read_text())
+        self.assertEqual(config["board"], {"owner": "owner", "number": 9, "title": "Triforce"})
+        self.assertTrue(any(c["args"][:2] == ["project", "link"] for c in self.calls()))
+        self.assertEqual(sum(c["args"][:2] == ["label", "create"] for c in self.calls()), 2)
+
+    def test_reuses_existing_board_without_rewriting_options(self) -> None:
+        self.state["projects"] = [{"number": 4, "title": "Triforce"}]
+        self.state["fields"] = [{**STATUS_FIELD, "options": OPTIONS[:3]}]
+        result = self.run_tri("setup-board")
+        self.assertOk(result)
+        self.assertIn("Using board", result.stdout)
+        self.assertIn("needs Status options Done", result.stderr)
+        self.assertFalse([c for c in self.calls() if c["args"][:2] == ["api", "graphql"]])
+        self.assertEqual(json.loads((self.repo / "triforce.json").read_text())["board"]["number"], 4)
+
+    def test_missing_project_scope_hint(self) -> None:
+        self.state["no_project_scope"] = True
+        result = self.run_tri("setup-board")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("gh auth refresh -s project", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

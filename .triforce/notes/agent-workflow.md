@@ -1,6 +1,6 @@
 # Agent workflow: requirements
 
-Design notes for the template's workflow. The open questions at the end need the owner's answers before it is built.
+Design history for the template's workflow: the requirements and decisions it was built from. How it works is described in `docs/triforce.md` and `AGENTS.md`; this note records why.
 
 ## Context
 

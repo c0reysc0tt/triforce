@@ -28,8 +28,28 @@ At the start of a session, find your tool in this table: its row is your role, u
 ## Spec Gate
 `scripts/check-spec-gate.py` enforces rule 1 on the edit tools of every tool in Tool Bindings, through the hook named in its row. A hook passes the edit as hook JSON on stdin (`tool_input.file_path` or a patch, and `cwd`) or as `--path <files>`; exit code 2 means blocked. It judges each file by the worktree that contains it, so linked worktrees work. It does not see shell commands: never use the shell (`cat >`, `sed -i`, scripts) to write files the gate would block. When it blocks you, its message names the branch or the missing spec files; fix that cause.
 
+## Workflow
+Every handoff is an issue number, a PR number, a board status, a label or a comment on GitHub. Never ask the Owner to carry text between agents. Workflow steps go through `scripts/triforce` (run it with no arguments for usage); the board it uses is set in `triforce.json`.
+
+| Step | Who | How |
+| --- | --- | --- |
+| Spec | Planner with Owner | `specs/<slug>/` with numbered criteria (`R1`, `R2`, …), approved phase by phase, pushed to the default branch |
+| Track | Planner | One issue per PR-sized slice, then `scripts/triforce status <n> Ready` |
+| Pick | Worker | `scripts/triforce next`, then `scripts/triforce start <n>`, which claims the issue and creates its worktree at `../<repo>.worktrees/feat/<n>-<slug>` |
+| Build | Worker | Implement in that worktree; `scripts/triforce check fast` before each commit |
+| Open | Worker | Push, open a PR that closes the issue and checks off its criteria, `scripts/triforce status <n> "In Review"`, then `scripts/triforce ci <pr>` |
+| Review | Reviewer | `scripts/triforce review <pr> --verdict approve\|changes --sha <head> --body-file …` |
+| Revise | Worker, on request | Read the PR's review comments, fix or reply, push, wait for CI |
+| Merge | Owner | Merges when the PR has `review-approved` and green CI; the board moves the issue to Done |
+
+Collaboration rules:
+- **The board status is the claim.** Agents take only Ready issues. An issue In Progress belongs to whoever moved it there, including the Owner.
+- **One writer per worktree at a time.** Before resuming a branch, run `scripts/triforce start <n>` again: it fetches and rebases onto commits others pushed.
+- **New commits need a new review.** `review-approved` covers only the head the Reviewer named; CI removes the label when new commits arrive.
+- **Criteria change in the spec first.** Changing what an issue must do means changing `requirements.md` (and the issue) in the same change.
+
 ## Project Commands
-Run the fast checks before every commit. The full suite must pass before opening a PR. Fill these in for the project; keep the headings so agents can find them. When a command is not set, say so in the PR instead of guessing one.
+`scripts/triforce check fast` runs Format check, Lint (fast) and Unit tests (fast) and is required before every commit. CI runs `check setup` and `check full` on every pull request, so agents do not run the full suite themselves. Fill these in for the project; keep the Purpose names so the script finds them, and wrap each command in backticks. A command left `_not set_` is skipped and reported; say so in the PR.
 
 | Purpose | Command |
 | --- | --- |

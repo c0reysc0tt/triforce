@@ -17,9 +17,11 @@ This repository is the Triforce template source. The lifecycle in `AGENTS.md` (s
 
 ## Template checks
 
+CI runs these too, in the Template checks step.
+
 | Purpose | Command |
 | --- | --- |
-| Lint | `python3 -m py_compile scripts/check-spec-gate.py .triforce/tests/*.py && bash -n scripts/init-project` |
+| Lint | `python3 -m py_compile scripts/check-spec-gate.py scripts/triforce .triforce/tests/*.py && bash -n scripts/init-project` |
 | Tests | `python3 -m unittest discover -s .triforce/tests` |
 
 ## Layout
@@ -27,8 +29,10 @@ This repository is the Triforce template source. The lifecycle in `AGENTS.md` (s
 | Path | Ships to projects | Purpose |
 | --- | --- | --- |
 | `AGENTS.md`, `.agents/`, `.claude/`, `.codex/`, `.opencode/`, `opencode.jsonc` | yes | Rules, roles, tool bindings, role profiles, skills and spec gate hooks |
-| `scripts/` | yes | Spec gate, `init-project` |
-| `docs/` | yes | `README.md` starter and `triforce.md` (tool setup and workflow) |
+| `scripts/` | yes | Spec gate, `triforce` (workflow commands), `init-project` |
+| `.github/workflows/` | yes | CI (Project Commands; template checks only while this file exists) and the stale-approval label cleaner |
+| `triforce.json` | yes (board `null` until `init-project`) | Which board the workflow uses |
+| `docs/` | yes | `README.md` starter and `triforce.md` (roles, setup, workflow, commands) |
 | `specs/` | yes (empty) | Project specs |
 | `README.md` | replaced by `init-project` | Template introduction |
 | `.triforce/` | no (deleted by `init-project`) | This file, design notes (`notes/`), status (`notes/status.md`), template tests (`tests/`) |
@@ -41,4 +45,4 @@ cd <name>
 bash scripts/init-project
 ```
 
-`init-project` refuses to run in the template itself. It deletes `.triforce/`, writes a starter `README.md`, and lists the remaining manual steps.
+`init-project` refuses to run in the template itself. It deletes `.triforce/`, writes a starter `README.md`, sets up the board (`scripts/triforce setup-board`), and lists the remaining manual steps.

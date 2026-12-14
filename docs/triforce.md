@@ -15,13 +15,15 @@ The Tool Bindings table in [AGENTS.md](../AGENTS.md) is the source of truth for 
 
 ## Setup
 
-You need `git`, `gh` (signed in with `gh auth login`), `python3` for the spec gate, and the tool for each role, signed in with its own account. For the defaults:
+You need `git`, `gh` signed in with board access (`gh auth login`, then `gh auth refresh -s project`), `python3` 3.9 or later for the spec gate and `scripts/triforce`, and the tool for each role, signed in with its own account. For the defaults:
 
 - Claude Code: [authentication](https://code.claude.com/docs/en/authentication)
 - OpenCode: [Go setup](https://opencode.ai/docs/console/go/#how-it-works)
 - Codex: [authentication](https://developers.openai.com/codex/auth)
 
 Keep tokens and API keys out of the repository, issues and pull requests.
+
+`scripts/init-project` sets up the board: one GitHub Project named Triforce on your account, shared by all your projects, with the statuses Ready, In Progress, In Review and Done. It links the repository, creates the `review-approved` and `review-changes` labels, and records the board in `triforce.json`. Run `python3 scripts/triforce setup-board` to do this again later. GitHub moves an issue to Done when it closes, through the board's default "Item closed" workflow; leave that workflow on.
 
 Open each tool however you like (terminal tabs, a multiplexer, an editor extension) in the project or one of its worktrees. Each tool reads `AGENTS.md`, finds its row in Tool Bindings and takes that role.
 
@@ -34,9 +36,31 @@ Open each tool however you like (terminal tabs, a multiplexer, an editor extensi
 
 ## Workflow
 
-1. **Spec.** You and the Planner agree requirements, design and tasks under `specs/<slug>/`, one phase at a time. The Planner tracks the approved work in GitHub issues that carry everything the Worker needs.
-2. **Build.** The Worker takes an issue, works on `feat/<issue>-<slug>` in its own worktree, runs the fast checks from Project Commands, and opens a pull request that closes the issue.
-3. **Review.** The Reviewer checks the pull request against the issue, the spec and general code quality.
-4. **Merge.** You merge, or ask the Worker to address the review.
+Everything an agent needs is on GitHub, so each step starts from a short instruction and a number. You never copy text between tools.
+
+1. **Spec.** You and the Planner write `specs/<slug>/`: requirements with numbered criteria (`R1`, `R2`, …), then the design, then tasks, with your approval after each. The Planner pushes the approved spec to the default branch.
+2. **Issues.** The Planner splits the tasks into pull-request-sized issues. Each names the spec, the criteria it implements, its tasks and any `Blocked by #n`, and lands in Ready on the board.
+3. **Build.** Tell the Worker "next issue" (or "work on #12"). It takes the oldest Ready issue whose blockers are closed, moves it to In Progress, and works in its own worktree at `../<repo>.worktrees/feat/<issue>-<slug>`. It runs the fast checks before each commit, then opens a pull request that closes the issue and says how each criterion is met. The issue moves to In Review. The Worker waits for CI and fixes failures; after two failed attempts it comments on the pull request and stops.
+4. **Review.** Tell the Reviewer "review PR 34". It checks the issue's criteria and scope, the whole spec, and general code quality, then posts one review with inline comments and a final `Verdict: APPROVE` or `Verdict: CHANGES REQUESTED` naming the commit it reviewed. It also sets `review-approved` or `review-changes`.
+5. **Revise.** Resolve comments yourself, or tell the Worker "address the review on PR 34". Any new commit removes `review-approved`, so ask the Reviewer to review again.
+6. **Merge.** You merge when the pull request is `review-approved` with green CI. The issue closes and moves to Done.
+
+You can step in anywhere: write a spec, take an issue (drag it to In Progress so the Worker leaves it alone), push commits to a branch, or review a pull request yourself. Agents work from the branch and board as they find them. Two rules keep this smooth: one writer per worktree at a time, and when you change what an issue must do, change the spec too.
+
+CI (`.github/workflows/ci.yml`) runs the Project Commands from `AGENTS.md` on every pull request: setup, then format, lint and the full test suite. Heavy tests belong there, not in an agent session. Add your language's toolchain setup to that workflow.
+
+### Commands
+
+`scripts/triforce` holds every workflow step, for you and for the agents:
+
+| Command | Does |
+| --- | --- |
+| `next` | Prints the next Ready issue that can start |
+| `start <n>` | Claims issue `n`: worktree, rebase onto pushed commits, In Progress |
+| `status <n> <status>` | Sets the board status (Ready, In Progress, In Review, Done) |
+| `check fast\|full\|setup` | Runs a set of Project Commands |
+| `ci <pr>` | Waits for a pull request's CI checks |
+| `review <pr> …` | Posts the Reviewer's review and verdict label |
+| `setup-board` | Finds or creates the board, links the repository, creates labels |
 
 The spec gate keeps code changes on feature branches with complete specs. See [AGENTS.md](../AGENTS.md) for the rules every agent follows and [README.md](README.md) in this folder for agent-maintained project context.

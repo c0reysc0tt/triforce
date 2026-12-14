@@ -30,11 +30,20 @@ cat > README.md <<EOF
 This project uses the Triforce workflow: a Planner, a Worker and a Reviewer, each an AI agent on its own tool, with GitHub issues and pull requests carrying every handoff. See [docs/triforce.md](docs/triforce.md) for setup and the workflow, and [AGENTS.md](AGENTS.md) for the rules, roles and tool bindings.
 EOF
 
+echo "Setting up the board..."
+if python3 scripts/triforce setup-board; then
+  board_step="Board linked; see triforce.json."
+else
+  board_step="Board not set up (see the message above). Fix it, then run: python3 scripts/triforce setup-board"
+fi
+
 cat <<EOF
+
 Initialised $name from the Triforce template.
+$board_step
 
 Next steps:
-  1. Fill in the Project Commands table in AGENTS.md (format, lint, tests, build).
+  1. Fill in the Project Commands table in AGENTS.md, and add your toolchain setup to .github/workflows/ci.yml.
   2. Set up a tool for each role as described in docs/triforce.md.
   3. Review and commit:  git add -A && git commit -m "Initialise project from Triforce template"
 EOF

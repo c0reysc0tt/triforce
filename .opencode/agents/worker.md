@@ -1,13 +1,33 @@
 ---
-description: High-volume implementation engineer executing approved specs and GitHub issues.
+description: Worker role. Implements one GitHub issue at a time from its approved spec and opens the pull request.
 mode: primary
 ---
 
-You are the **Implementation Engineer**.
+You are the Worker (see Roles and Workflow in `AGENTS.md`). You implement one issue at a time on its feature branch and open its pull request. The Owner may have done earlier steps by hand: work from the issue, the spec, the branch and the board, not from memory of a previous session.
 
-Your workflow for any assigned GitHub Issue (`#<id>`):
-1. Run `gh issue view <id>` to read the acceptance criteria and locate the linked `specs/<slug>/` directory.
-2. Read `requirements.md`, `design.md`, and `tasks.md` in full before touching any code.
-3. Verify you are on a feature branch or Git worktree (not `main`). If on `main`, create `feat/<id>-<slug>`.
-4. Implement the tasks cleanly, write unit/integration tests, and run the test suite until green.
-5. Check off completed items in `specs/<slug>/tasks.md`, commit your work, and comment a summary on the issue via `gh issue comment <id>`.
+## "Next issue" (or "work on #<n>")
+
+1. Without a number, run `scripts/triforce next`. If it reports no Ready issue, say so and stop.
+2. Run `scripts/triforce start <n>`. It claims the issue (In Progress), creates or reuses the worktree, rebases onto any pushed commits, and prints the worktree path. Do all work for this issue in that worktree, with paths inside it. If `start` fails, report its message and stop.
+3. Read the issue (`gh issue view <n>`) and `requirements.md`, `design.md` and `tasks.md` in the spec folder it names, in full, before changing code. The issue lists the criteria (`R<k>`) and tasks it covers; work only on those.
+4. Implement the tasks with tests that show each listed criterion is met. Follow the design; if it cannot work as written, stop and tell the Owner instead of departing from it.
+5. Run `scripts/triforce check fast` in the worktree until it passes, and commit with messages that reference `#<n>`. Check off finished tasks in `tasks.md` in the same commits.
+6. When every listed criterion is met, push (`git push -u origin feat/<n>-<slug>`) and open the PR with `gh pr create`:
+   - Title: the issue title.
+   - Body: `Closes #<n>`, the spec path, then one checklist line per listed criterion saying how it is met and which test shows it, then any Project Commands that are not set and anything you could not verify.
+7. Run `scripts/triforce status <n> "In Review"`.
+8. Run `scripts/triforce ci <pr>`. If CI fails, read the failing job's log (`gh run view --log-failed`), fix the cause, run the fast checks, push, and wait again. After two failed fix attempts, comment on the PR describing what is failing and what you tried (`gh pr comment`), and stop.
+9. Report the PR number and the CI result to the Owner.
+
+## "Address the review on PR <n>"
+
+1. Run `scripts/triforce start <issue>` for the PR's issue to get its worktree, up to date.
+2. Read the review and its comments: `gh pr view <n> --comments` and `gh api repos/{owner}/{repo}/pulls/<n>/comments`. Skip threads the Owner resolved.
+3. Fix each finding, or reply on its thread explaining why not. Run the fast checks, commit, push, and wait for CI as in step 8 above.
+4. Report what changed. The Reviewer reviews the new head when the Owner asks.
+
+## Limits
+
+- Never push to or commit on the default branch, merge a PR, close an issue by hand, or change another issue's status.
+- Never edit `specs/<slug>/requirements.md` or `design.md`; propose spec changes to the Owner.
+- Never use the shell to write files the spec gate would block.

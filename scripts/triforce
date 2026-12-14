@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""Triforce workflow commands, shared by the Owner and every agent role.
+
+  triforce next                     print the next Ready issue that can start
+  triforce start <issue>            claim an issue: worktree on feat/<issue>-<slug>, status In Progress
+  triforce status <issue> <status>  set an issue's board status: Ready, In Progress, In Review, Done
+  triforce check <fast|full|setup>  run the Project Commands from AGENTS.md
+  triforce ci <pr>                  wait for the pull request's CI checks; non-zero exit if any fail
+  triforce review <pr> --verdict approve|changes --sha <head> --body-file <file|->
+                   [--comments <file>]
+                                    post the Reviewer's review and set its verdict label
+  triforce setup-board [--title T]  find or create the Owner's board, link this repository,
+                                    create labels and write triforce.json
+
+Needs git and an authenticated gh (board commands need the `project` scope).
+Set TRIFORCE_GH to use another gh executable.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+STATUSES = ("Ready", "In Progress", "In Review", "Done")
+STATUS_STYLE = {
+    "Ready": ("BLUE", "Specced, tracked and ready to start"),
+    "In Progress": ("YELLOW", "Claimed by the Worker or the Owner"),
+    "In Review": ("PURPLE", "Pull request open"),
+    "Done": ("GREEN", "Merged"),
+}
+LABELS = {
+    "review-approved": ("0e8a16", "The Reviewer approved the current head"),
+    "review-changes": ("d93f0b", "The Reviewer requested changes"),
+}
+VERDICTS = {"approve": ("APPROVE", "review-approved"), "changes": ("CHANGES REQUESTED", "review-changes")}
+CONFIG = "triforce.json"
+DEFAULT_BOARD_TITLE = "Triforce"
+CHECK_SETS = {
+    "setup": ("install / setup",),
+    "fast": ("format check", "lint (fast)", "unit tests (fast)"),
+    "full": ("format check", "lint (fast)", "full test suite"),
+}
+SPEC_FILES = ("requirements.md", "design.md", "tasks.md")
+SLUG_RE = re.compile(r"specs/([a-z0-9][a-z0-9-]*)/?")
+CI_APPEAR_SECONDS = int(os.environ.get("TRIFORCE_CI_APPEAR_SECONDS", "180"))
+
+
+class Fail(Exception):
+    pass
+
+
+# --- helpers -----------------------------------------------------------------
+
+def run(cmd: list[str], cwd: Path | None = None, check: bool = True,
+        stdin: str | None = None) -> subprocess.CompletedProcess:
+    feed = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
+    try:
+        result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, **feed)
+    except OSError as error:
+        raise Fail(f"could not run {cmd[0]}: {error}")
+    if check and result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        hint = ""
+        if "scope" in detail and "project" in detail:
+            hint = " Run `gh auth refresh -s project` to grant board access."
+        raise Fail(f"`{' '.join(cmd[:4])}` failed: {detail}{hint}")
+    return result
+
+
+def gh(*args: str, check: bool = True, stdin: str | None = None) -> subprocess.CompletedProcess:
+    return run([os.environ.get("TRIFORCE_GH", "gh"), *args], check=check, stdin=stdin)
+
+
+def gh_json(*args: str):
+    out = gh(*args).stdout
+    try:
+        return json.loads(out)
+    except json.JSONDecodeError:
+        raise Fail(f"`gh {' '.join(args[:3])}` returned something other than JSON: {out[:200]}")
+
+
+def git(*args: str, cwd: Path, check: bool = True) -> subprocess.CompletedProcess:
+    return run(["git", *args], cwd=cwd, check=check)
+
+
+def repo_root() -> Path:
+    return Path(git("rev-parse", "--show-toplevel", cwd=Path.cwd()).stdout.strip())
+
+
+def main_root() -> Path:
+    """The main worktree, where triforce.json lives."""
+    porcelain = git("worktree", "list", "--porcelain", cwd=Path.cwd()).stdout
+    return Path(porcelain.splitlines()[0].split(" ", 1)[1])
+
+
+def worktrees(cwd: Path) -> dict[str, Path]:
+    """Branch name -> worktree path."""
+    found: dict[str, Path] = {}
+    path = None
+    for line in git("worktree", "list", "--porcelain", cwd=cwd).stdout.splitlines():
+        if line.startswith("worktree "):
+            path = Path(line.split(" ", 1)[1])
+        elif line.startswith("branch refs/heads/") and path is not None:
+            found[line[len("branch refs/heads/"):]] = path
+    return found
+
+
+def repo_slug() -> str:
+    return gh_json("repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
+
+
+def load_board() -> dict:
+    path = main_root() / CONFIG
+    try:
+        board = json.loads(path.read_text()).get("board")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        board = None
+    if not board or not board.get("owner") or not board.get("number"):
+        raise Fail(f"no board configured in {CONFIG}: run `scripts/triforce setup-board`.")
+    return board
+
+
+def board_args(board: dict) -> list[str]:
+    return [str(board["number"]), "--owner", board["owner"]]
+
+
+def status_field(board: dict) -> dict:
+    fields = gh_json("project", "field-list", *board_args(board), "--format", "json")["fields"]
+    for field in fields:
+        if field.get("name") == "Status":
+            return field
+    raise Fail(f"board {board['number']} has no Status field.")
+
+
+def canonical_status(name: str) -> str:
+    for status in STATUSES:
+        if status.lower() == name.strip().lower():
+            return status
+    raise Fail(f"unknown status {name!r}; use one of: {', '.join(STATUSES)}.")
+
+
+def issue_url_prefix(slug: str) -> str:
+    return f"https://github.com/{slug.lower()}/issues/"
+
+
+def blockers(body: str) -> list[int]:
+    found: list[int] = []
+    for line in body.splitlines():
+        if re.search(r"blocked by", line, re.IGNORECASE):
+            found.extend(int(n) for n in re.findall(r"#(\d+)", line))
+    return found
+
+
+def ensure_labels() -> None:
+    for name, (color, description) in LABELS.items():
+        gh("label", "create", name, "--color", color, "--description", description, "--force")
+
+
+# --- commands ----------------------------------------------------------------
+
+def cmd_status(issue: str, status: str) -> int:
+    status = canonical_status(status)
+    board = load_board()
+    url = gh_json("issue", "view", issue, "--json", "url")["url"]
+    item = gh_json("project", "item-add", *board_args(board), "--url", url, "--format", "json")["id"]
+    project_id = gh_json("project", "view", *board_args(board), "--format", "json")["id"]
+    field = status_field(board)
+    option = next((o for o in field.get("options", []) if o.get("name") == status), None)
+    if option is None:
+        raise Fail(f"the board's Status field has no {status!r} option; add it in the board's settings.")
+    gh("project", "item-edit", "--id", item, "--project-id", project_id,
+       "--field-id", field["id"], "--single-select-option-id", option["id"])
+    print(f"#{issue} -> {status}")
+    return 0
+
+
+def cmd_next() -> int:
+    board = load_board()
+    prefix = issue_url_prefix(repo_slug())
+    items = gh_json("project", "item-list", *board_args(board), "--format", "json", "--limit", "1000")["items"]
+    ready = sorted(
+        item["content"]["number"]
+        for item in items
+        if (item.get("content") or {}).get("type") == "Issue"
+        and str(item["content"].get("url", "")).lower().startswith(prefix)
+        and str(item.get("status", "")).lower() == "ready"
+    )
+    for number in ready:
+        issue = gh_json("issue", "view", str(number), "--json", "state,body")
+        if issue.get("state") != "OPEN":
+            continue
+        waiting = [b for b in blockers(issue.get("body") or "")
+                   if gh_json("issue", "view", str(b), "--json", "state").get("state") != "CLOSED"]
+        if waiting:
+            print(f"#{number} is Ready but blocked by " + ", ".join(f"#{b}" for b in waiting), file=sys.stderr)
+            continue
+        print(number)
+        return 0
+    print("No Ready issue can start.", file=sys.stderr)
+    return 1
+
+
+def cmd_start(issue: str) -> int:
+    info = gh_json("issue", "view", issue, "--json", "number,title,body,state")
+    if info.get("state") != "OPEN":
+        raise Fail(f"issue #{issue} is not open.")
+    match = SLUG_RE.search(info.get("body") or "")
+    if not match:
+        raise Fail(f"issue #{issue} names no spec folder (specs/<slug>/).")
+    slug = match.group(1)
+    branch = f"feat/{issue}-{slug}"
+    main = main_root()
+    git("fetch", "--quiet", "origin", cwd=main)
+    remote = f"origin/{branch}"
+    has_remote = git("rev-parse", "--verify", "-q", f"refs/remotes/{remote}", cwd=main, check=False).returncode == 0
+    has_local = git("rev-parse", "--verify", "-q", f"refs/heads/{branch}", cwd=main, check=False).returncode == 0
+
+    path = worktrees(main).get(branch)
+    if path is None:
+        path = main.parent / f"{main.name}.worktrees" / branch
+        if has_local:
+            git("worktree", "add", "--quiet", str(path), branch, cwd=main)
+        elif has_remote:
+            git("worktree", "add", "--quiet", "--track", "-b", branch, str(path), remote, cwd=main)
+        else:
+            head = git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", cwd=main, check=False)
+            base = head.stdout.strip() if head.returncode == 0 else "origin/main"
+            git("worktree", "add", "--quiet", "--no-track", "-b", branch, str(path), base, cwd=main)
+    if has_remote:
+        rebase = git("rebase", "--quiet", remote, cwd=path, check=False)
+        if rebase.returncode != 0:
+            git("rebase", "--abort", cwd=path, check=False)
+            raise Fail(f"could not rebase {branch} onto {remote} in {path}: "
+                       f"{(rebase.stderr or rebase.stdout).strip()} Commit or stash local changes, "
+                       "or resolve it by hand.")
+
+    missing = [name for name in SPEC_FILES
+               if not (path / "specs" / slug / name).is_file()
+               or not (path / "specs" / slug / name).read_text(encoding="utf-8").strip()]
+    if missing:
+        raise Fail(f"worktree {path} is ready, but specs/{slug}/ is incomplete there "
+                   f"(missing or blank: {', '.join(missing)}). Push the approved spec to the "
+                   "default branch, then run start again.")
+
+    cmd_status(issue, "In Progress")
+    print(f"Worktree: {path}\nBranch:   {branch}\nSpec:     specs/{slug}/")
+    return 0
+
+
+def project_commands(text: str) -> dict[str, str | None]:
+    start = text.find("## Project Commands")
+    if start < 0:
+        raise Fail("AGENTS.md has no '## Project Commands' section.")
+    section = text[start:].split("\n## ", 1)[0]
+    commands: dict[str, str | None] = {}
+    for line in section.splitlines()[1:]:
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip("|"))]
+        if len(cells) < 2 or set(cells[0]) <= {"-", " ", ":"} or cells[0].lower() == "purpose":
+            continue
+        code = re.fullmatch(r"`(.+)`", cells[1])
+        commands[cells[0].lower()] = code.group(1) if code else None
+    return commands
+
+
+def cmd_check(which: str) -> int:
+    root = repo_root()
+    commands = project_commands((root / "AGENTS.md").read_text(encoding="utf-8"))
+    failed, ran, skipped = [], 0, []
+    for purpose in CHECK_SETS[which]:
+        if purpose not in commands:
+            raise Fail(f"AGENTS.md Project Commands has no {purpose!r} row.")
+        command = commands[purpose]
+        if command is None:
+            skipped.append(purpose)
+            print(f"-- {purpose}: not set, skipped")
+            continue
+        print(f"-- {purpose}: {command}", flush=True)
+        ran += 1
+        if subprocess.run(command, shell=True, cwd=root, executable="/bin/bash").returncode != 0:
+            failed.append(purpose)
+    if skipped and os.environ.get("GITHUB_ACTIONS"):
+        print(f"::warning::Project Commands not set in AGENTS.md: {', '.join(skipped)}")
+    if failed:
+        print(f"FAILED: {', '.join(failed)}", file=sys.stderr)
+        return 1
+    print(f"{which} checks passed ({ran} run, {len(skipped)} not set).")
+    return 0
+
+
+def cmd_ci(pr: str) -> int:
+    deadline = time.monotonic() + CI_APPEAR_SECONDS
+    while True:
+        result = gh("pr", "checks", pr, "--watch", "--interval", "15", check=False)
+        output = (result.stdout + result.stderr).strip()
+        if "no checks reported" in output.lower():
+            if time.monotonic() < deadline:
+                time.sleep(10)
+                continue
+            print(f"No CI checks reported on PR #{pr}.", file=sys.stderr)
+            return 1
+        print(output)
+        return 0 if result.returncode == 0 else 1
+
+
+def cmd_review(pr: str, verdict: str, sha: str, body_file: str, comments_file: str | None) -> int:
+    word, label = VERDICTS[verdict]
+    head = gh_json("pr", "view", pr, "--json", "headRefOid")["headRefOid"]
+    if len(sha) < 7 or not head.startswith(sha):
+        raise Fail(f"PR #{pr} head is {head}, but you reviewed {sha}. Review the new commits and post again.")
+    body = (sys.stdin.read() if body_file == "-" else Path(body_file).read_text(encoding="utf-8")).strip()
+    if not body:
+        raise Fail("the review body is empty.")
+    comments = []
+    if comments_file:
+        for c in json.loads(Path(comments_file).read_text(encoding="utf-8")):
+            if not all(k in c for k in ("path", "line", "body")):
+                raise Fail(f"each comment needs path, line and body: {c}")
+            comments.append({"path": c["path"], "line": int(c["line"]), "side": "RIGHT", "body": c["body"]})
+    payload = {
+        "commit_id": head,
+        "event": "COMMENT",
+        "body": f"{body}\n\nVerdict: {word}\nReviewed head: {head}",
+        "comments": comments,
+    }
+    gh("api", "--method", "POST", f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews", "--input", "-",
+       stdin=json.dumps(payload))
+    ensure_labels()
+    other = next(name for name in LABELS if name != label)
+    gh("pr", "edit", pr, "--add-label", label, "--remove-label", other)
+    print(f"PR #{pr}: posted review, Verdict: {word}, label {label}.")
+    return 0
+
+
+def cmd_setup_board(title: str) -> int:
+    login = gh_json("api", "user")["login"]
+    projects = gh_json("project", "list", "--owner", login, "--format", "json", "--limit", "200")["projects"]
+    existing = next((p for p in projects if p.get("title") == title and not p.get("closed")), None)
+    created = existing is None
+    number = existing["number"] if existing else \
+        gh_json("project", "create", "--owner", login, "--title", title, "--format", "json")["number"]
+    board = {"owner": login, "number": number, "title": title}
+
+    field = status_field(board)
+    names = [o.get("name") for o in field.get("options", [])]
+    missing = [s for s in STATUSES if s not in names]
+    if missing and created:
+        options = [{"name": s, "color": STATUS_STYLE[s][0], "description": STATUS_STYLE[s][1]} for s in STATUSES]
+        query = ("mutation($field: ID!, $options: [ProjectV2SingleSelectFieldOptionInput!]) {"
+                 " updateProjectV2Field(input: {fieldId: $field, singleSelectOptions: $options})"
+                 " { clientMutationId } }")
+        result = gh("api", "graphql", "--input", "-", check=False,
+                    stdin=json.dumps({"query": query, "variables": {"field": field["id"], "options": options}}))
+        missing = [] if result.returncode == 0 else missing
+    if missing:
+        print(f"Warning: board {title!r} needs Status options {', '.join(missing)}. "
+              "Add them in the board's Status field settings.", file=sys.stderr)
+
+    slug = repo_slug()
+    if gh("project", "link", *board_args(board), "--repo", slug, check=False).returncode != 0:
+        print(f"Warning: could not link {slug} to the board; items can still be added.", file=sys.stderr)
+    ensure_labels()
+    (main_root() / CONFIG).write_text(json.dumps({"board": board}, indent=2) + "\n")
+    verb = "Created" if created else "Using"
+    print(f"{verb} board {title!r} (#{number}) owned by {login}; wrote {CONFIG}.")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="triforce", description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("next")
+    p = sub.add_parser("start"); p.add_argument("issue")
+    p = sub.add_parser("status"); p.add_argument("issue"); p.add_argument("status", nargs="+")
+    p = sub.add_parser("check"); p.add_argument("which", choices=sorted(CHECK_SETS))
+    p = sub.add_parser("ci"); p.add_argument("pr")
+    p = sub.add_parser("review")
+    p.add_argument("pr")
+    p.add_argument("--verdict", required=True, choices=sorted(VERDICTS))
+    p.add_argument("--sha", required=True)
+    p.add_argument("--body-file", required=True)
+    p.add_argument("--comments")
+    p = sub.add_parser("setup-board"); p.add_argument("--title", default=DEFAULT_BOARD_TITLE)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "next":
+            return cmd_next()
+        if args.command == "start":
+            return cmd_start(args.issue)
+        if args.command == "status":
+            return cmd_status(args.issue, " ".join(args.status))
+        if args.command == "check":
+            return cmd_check(args.which)
+        if args.command == "ci":
+            return cmd_ci(args.pr)
+        if args.command == "review":
+            return cmd_review(args.pr, args.verdict, args.sha, args.body_file, args.comments)
+        return cmd_setup_board(args.title)
+    except Fail as error:
+        print(f"triforce: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

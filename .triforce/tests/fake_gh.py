@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Stand-in for gh in tests. State comes from $FAKE_GH_STATE (JSON); every
+call is appended to $FAKE_GH_LOG as {"args": [...], "stdin": "..."}."""
+
+import json
+import os
+import sys
+
+args = sys.argv[1:]
+with open(os.environ["FAKE_GH_STATE"]) as f:
+    state = json.load(f)
+stdin = "" if sys.stdin.isatty() else sys.stdin.read()
+with open(os.environ["FAKE_GH_LOG"], "a") as f:
+    f.write(json.dumps({"args": args, "stdin": stdin}) + "\n")
+
+
+def out(obj):
+    print(json.dumps(obj))
+    sys.exit(0)
+
+
+def fail(message):
+    print(message, file=sys.stderr)
+    sys.exit(1)
+
+
+repo = state.get("repo", "owner/app")
+head = args[:2]
+if head == ["repo", "view"]:
+    out({"nameWithOwner": repo})
+if head == ["issue", "view"]:
+    issue = state.get("issues", {}).get(args[2])
+    if issue is None:
+        fail(f"no issue {args[2]}")
+    out({"number": int(args[2]), "url": f"https://github.com/{repo}/issues/{args[2]}", **issue})
+if head == ["project", "item-list"]:
+    out({"items": state.get("items", [])})
+if head == ["project", "item-add"]:
+    url = args[args.index("--url") + 1]
+    out({"id": "ITEM_" + url.rsplit("/", 1)[1]})
+if head == ["project", "view"]:
+    out({"id": "PROJECT_ID"})
+if head == ["project", "field-list"]:
+    out({"fields": state.get("fields", [])})
+if head == ["project", "list"]:
+    if state.get("no_project_scope"):
+        fail("error: your authentication token is missing required scopes [project read:project]")
+    out({"projects": state.get("projects", [])})
+if head == ["project", "create"]:
+    out({"number": 9, "id": "PROJECT_9"})
+if head in (["project", "item-edit"], ["project", "link"], ["label", "create"], ["pr", "edit"]):
+    sys.exit(0)
+if head == ["api", "user"]:
+    out({"login": "owner"})
+if head == ["api", "graphql"]:
+    out({"data": {}})
+if args and args[0] == "api":
+    out({})
+if head == ["pr", "view"]:
+    out({"headRefOid": state.get("head", "")})
+if head == ["pr", "checks"]:
+    print(state.get("checks_output", "build\tpass"))
+    sys.exit(state.get("checks_rc", 0))
+fail(f"fake gh: unhandled {args}")

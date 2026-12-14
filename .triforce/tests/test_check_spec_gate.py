@@ -280,14 +280,16 @@ class InitProject(unittest.TestCase):
         self.repo.mkdir()
         git(self.repo, "init", "-q")
         (self.repo / "scripts").mkdir()
-        shutil.copy(ROOT / "scripts" / "init-project", self.repo / "scripts" / "init-project")
+        for name in ("init-project", "triforce"):
+            shutil.copy(ROOT / "scripts" / name, self.repo / "scripts" / name)
         shutil.copytree(ROOT / ".triforce", self.repo / ".triforce",
                         ignore=shutil.ignore_patterns("__pycache__"))
         (self.repo / "README.md").write_text("# Triforce template\n")
 
     def run_init(self, *args: str) -> subprocess.CompletedProcess:
+        env = {**os.environ, "TRIFORCE_GH": "false"}
         return subprocess.run(["bash", "scripts/init-project", *args], cwd=self.repo,
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
 
     def template_repo(self) -> str:
         text = (ROOT / ".triforce" / "TEMPLATE.md").read_text()
@@ -309,6 +311,7 @@ class InitProject(unittest.TestCase):
         self.assertTrue(readme.startswith("# my-app\n"))
         self.assertIn("docs/triforce.md", readme)
         self.assertIn("Project Commands", result.stdout)
+        self.assertIn("Board not set up", result.stdout)
 
     def test_name_argument(self) -> None:
         self.assertEqual(self.run_init("Shiny App").returncode, 0)
