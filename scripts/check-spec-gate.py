@@ -1,17 +1,33 @@
 #!/usr/bin/env python3
-"""Block file edits until specs/ contains a non-empty markdown spec.
+"""Spec gate for agent edit tools (Claude Code, Codex, OpenCode).
 
-Edits whose every target is under specs/ are allowed. Missing hook input
-and an edit that names no path are rejected.
+In a gated repository (one containing scripts/check-spec-gate.py):
+- edits under specs/ and docs/ are allowed on any branch;
+- any other edit needs branch feat/<issue>-<slug> and non-blank
+  specs/<slug>/requirements.md, design.md and tasks.md in that worktree.
+Paths outside a gated repository are allowed. Each target is judged by the
+worktree that contains it, so linked worktrees work.
+
+Input: hook JSON on stdin, or `--path <paths...>`. Exit 2 blocks the edit.
+See specs/spec-gate/ for the full rule.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import re
+import subprocess
 import sys
 from pathlib import Path
 
-MARKER_PREFIXES = (
+FREE_DIRS = ("specs", "docs")
+SPEC_FILES = ("requirements.md", "design.md", "tasks.md")
+BRANCH_RE = re.compile(r"^feat/(\d+)-([a-z0-9][a-z0-9-]*)$")
+GATE_MARKER = Path("scripts") / "check-spec-gate.py"
+PATH_KEYS = ("file_path", "filePath", "path", "notebook_path", "notebookPath")
+PATCH_KEYS = ("patchText", "patch", "command")
+PATCH_MARKERS = (
     "*** Add File:",
     "*** Update File:",
     "*** Delete File:",
@@ -20,126 +36,130 @@ MARKER_PREFIXES = (
 )
 
 
-def block(message: str) -> None:
-    print(f"Spec gate: {message}", file=sys.stderr)
-    raise SystemExit(2)
+class Blocked(Exception):
+    pass
 
 
-def git_root(start: Path) -> Path | None:
-    current = start if start.is_dir() else start.parent
-    for candidate in [current, *current.parents]:
-        if (candidate / ".git").exists():
-            return candidate
-    return None
+def git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    except OSError as error:
+        raise Blocked(f"could not run git ({error}).")
 
 
-def script_root() -> Path:
-    root = Path(__file__).resolve().parent.parent
-    if not (root / ".git").exists():
-        block("could not find the repository root.")
-    return root
+def worktree_root(target: Path) -> Path | None:
+    directory = target
+    while not directory.is_dir():
+        directory = directory.parent
+    result = git(directory, "rev-parse", "--show-toplevel")
+    if result.returncode != 0:
+        return None
+    return Path(result.stdout.strip()).resolve()
 
 
-def add_target(targets: list[str], value: object) -> None:
-    if isinstance(value, str) and value.strip():
-        targets.append(value.strip())
+def current_branch(root: Path) -> str | None:
+    result = git(root, "symbolic-ref", "--short", "-q", "HEAD")
+    if result.returncode == 0:
+        return result.stdout.strip()
+    if result.returncode == 1:
+        return None  # detached HEAD
+    raise Blocked(f"could not read the branch of {root}: {result.stderr.strip()}")
+
+
+def missing_spec_files(root: Path, slug: str) -> list[str]:
+    missing = []
+    for name in SPEC_FILES:
+        path = root / "specs" / slug / name
+        try:
+            ok = path.is_file() and path.read_text(encoding="utf-8").strip() != ""
+        except (OSError, UnicodeDecodeError):
+            ok = False
+        if not ok:
+            missing.append(f"specs/{slug}/{name}")
+    return missing
+
+
+def check(target: Path) -> None:
+    root = worktree_root(target)
+    if root is None or not (root / GATE_MARKER).is_file():
+        return
+    relative = target.relative_to(root)
+    if relative.parts and relative.parts[0] in FREE_DIRS:
+        return
+
+    branch = current_branch(root)
+    match = BRANCH_RE.match(branch or "")
+    if not match:
+        shown = branch if branch is not None else "detached HEAD"
+        raise Blocked(
+            f"{relative} is outside specs/ and docs/, and {root.name} is on {shown}. "
+            "Code changes need a feat/<issue>-<slug> branch (ideally its own worktree) "
+            "with a complete specs/<slug>/."
+        )
+
+    missing = missing_spec_files(root, match.group(2))
+    if missing:
+        raise Blocked(
+            f"branch {branch} needs a complete spec before editing {relative}. "
+            f"Missing or blank: {', '.join(missing)}. Run the spec workflow first."
+        )
 
 
 def targets_from_patch(text: str) -> list[str]:
-    found: list[str] = []
+    found = []
     for line in text.splitlines():
         stripped = line.strip()
-        for prefix in MARKER_PREFIXES:
+        for prefix in PATCH_MARKERS:
             if stripped.startswith(prefix):
-                path = stripped[len(prefix) :].strip()
+                path = stripped[len(prefix):].strip()
                 if path:
                     found.append(path)
                 break
     return found
 
 
-def targets_from_hook(data: object) -> list[str]:
-    if not isinstance(data, dict):
-        block("could not read hook input.")
-    tool_input = data.get("tool_input")
-    if not isinstance(tool_input, dict):
-        block("could not find the file this edit would change.")
-
-    targets: list[str] = []
-    for key in ("file_path", "filePath", "path", "notebook_path", "notebookPath"):
-        add_target(targets, tool_input.get(key))
-    for key in ("patchText", "patch", "command"):
-        value = tool_input.get(key)
-        if isinstance(value, str):
-            targets.extend(targets_from_patch(value))
-    if not targets:
-        block("could not find the file this edit would change.")
-    return targets
-
-
-def resolve_target(root: Path, raw: str) -> Path:
-    candidate = Path(raw)
-    if not candidate.is_absolute():
-        candidate = root / candidate
-    return candidate.resolve()
-
-
-def has_spec(root: Path) -> bool:
-    specs = root / "specs"
-    if not specs.is_dir():
-        return False
-    for path in specs.rglob("*.md"):
-        if not path.is_file():
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            block(f"could not read {path}.")
-        if text.strip():
-            return True
-    return False
-
-
-def allow(root: Path, raw_targets: list[str]) -> None:
-    if not raw_targets:
-        block("could not find the file this edit would change.")
-
-    relatives: list[Path] = []
-    for raw in raw_targets:
-        try:
-            relatives.append(resolve_target(root, raw).relative_to(root))
-        except ValueError:
-            block("refusing an edit outside the repository.")
-
-    if all(relative.parts and relative.parts[0] == "specs" for relative in relatives):
-        return
-    if has_spec(root):
-        return
-    block("create a non-empty markdown spec under specs/ before editing other files.")
-
-
-def main() -> None:
-    root = script_root()
-    if len(sys.argv) >= 2 and sys.argv[1] == "--path":
-        allow(root, [arg for arg in sys.argv[2:] if arg.strip()])
-        return
-
-    raw = sys.stdin.read()
+def targets_from_hook(raw: str) -> tuple[list[str], Path]:
     if not raw.strip():
-        block("could not read hook input.")
+        raise Blocked("could not read hook input.")
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
-        block("could not read hook input.")
+        raise Blocked("could not read hook input.")
+    if not isinstance(data, dict) or not isinstance(data.get("tool_input"), dict):
+        raise Blocked("could not find the file this edit would change.")
 
-    cwd = data.get("cwd") if isinstance(data, dict) else None
-    if isinstance(cwd, str) and cwd.strip():
-        other = git_root(Path(cwd))
-        if other is not None and other != root:
-            block("hook input cwd is outside this repository.")
+    tool_input = data["tool_input"]
+    targets = []
+    for key in PATH_KEYS:
+        value = tool_input.get(key)
+        if isinstance(value, str) and value.strip():
+            targets.append(value.strip())
+    for key in PATCH_KEYS:
+        value = tool_input.get(key)
+        if isinstance(value, str):
+            targets.extend(targets_from_patch(value))
 
-    allow(root, targets_from_hook(data))
+    cwd = data.get("cwd")
+    base = Path(cwd) if isinstance(cwd, str) and cwd.strip() else Path(os.getcwd())
+    return targets, base
+
+
+def main() -> int:
+    try:
+        if len(sys.argv) >= 2 and sys.argv[1] == "--path":
+            raw_targets = [arg.strip() for arg in sys.argv[2:] if arg.strip()]
+            base = Path(os.getcwd())
+        else:
+            raw_targets, base = targets_from_hook(sys.stdin.read())
+        if not raw_targets:
+            raise Blocked("could not find the file this edit would change.")
+        for raw in dict.fromkeys(raw_targets):
+            check((base / raw).resolve())
+    except Blocked as error:
+        print(f"Spec gate: {error}", file=sys.stderr)
+        return 2
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
