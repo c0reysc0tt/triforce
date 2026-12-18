@@ -41,11 +41,11 @@ Every handoff is an issue number, a PR number, a board status, a label or a comm
 | Review | Reviewer | `scripts/triforce review <pr> --verdict approve\|changes --sha <head> --body-file …` |
 | Revise | Worker, on request | `scripts/triforce start <n>` for the worktree (the issue stays In Review; spec fixes on the default branch are merged in), read the PR's review comments, fix or reply, push, wait for CI |
 | Merge | Owner | Merges when the PR has `review-approved` and green CI; the board moves the issue to Done, and the next `start` removes the merged worktree unless it holds local changes, commits or ignored files (`scripts/triforce clean`, run by the Owner, handles those) |
-| Upgrade | Owner | `scripts/triforce upgrade` opens a PR with the template's latest shared files; reviewed and merged like any other |
+| Upgrade | Owner | `scripts/triforce upgrade` opens a PR with the template's latest shared files, or adds a commit to the one already open; reviewed and merged like any other |
 
 Collaboration rules:
 - **The board status is the claim.** Agents take only Ready issues. An issue In Progress belongs to whoever moved it there, including the Owner. Once its PR is open, an issue stays In Review through revisions until the merge; the review labels say whether it awaits changes or approval.
-- **One writer per worktree at a time.** Before resuming a branch, run `scripts/triforce start <n>` again: it fetches, rebases onto commits others pushed to the branch, and merges new commits from the default branch.
+- **One writer per worktree at a time.** Before resuming a branch, run `scripts/triforce start <n>` again: it fetches and merges commits others pushed to the branch and new commits from the default branch, never over uncommitted changes or ignored files.
 - **New commits need a new review.** `review-approved` covers only the head the Reviewer named; CI removes the label when new commits arrive.
 - **Criteria change in the spec first.** Changing what an issue must do means changing `requirements.md` (and the issue) in the same change.
 

@@ -3,7 +3,8 @@
 
   triforce next                     print the next Ready issue that can start
   triforce start <issue>            claim an issue: worktree on feat/<issue>-<slug>, brought up to date
-                                    with its pushed commits and the default branch, status In Progress
+                                    by merging its pushed commits and the default branch (never over
+                                    uncommitted changes or ignored files), status In Progress
                                     (an issue already In Review stays there); removes worktrees whose
                                     pull request has merged and that hold no ignored files
   triforce clean [--yes]            Owner only: list merged worktrees, ignored files included;
@@ -19,8 +20,8 @@
   triforce upgrade [--from OWNER/REPO] [--ref REF]
                                     Owner only: open a pull request that brings the template's shared
                                     files into this project (template from triforce.json by default);
-                                    rerunning continues an upgrade that failed before its PR opened,
-                                    and stops rather than discard anything on its branch
+                                    while its PR is open, rerunning adds a commit to that PR; it stops
+                                    rather than discard or overwrite anything on its branch
 
 Needs git and an authenticated gh (board commands need the `project` scope).
 Set TRIFORCE_GH to use another gh executable.
@@ -288,11 +289,11 @@ def cmd_start(issue: str) -> int:
         else:
             git("worktree", "add", "--quiet", "--no-track", "-b", branch, str(path), base, cwd=main)
     if has_remote:
-        rebase = git("rebase", "--quiet", remote, cwd=path, check=False)
-        if rebase.returncode != 0:
-            git("rebase", "--abort", cwd=path, check=False)
-            raise Fail(f"could not rebase {branch} onto {remote} in {path}: "
-                       f"{(rebase.stderr or rebase.stdout).strip()} Commit or stash local changes, "
+        pull = git("merge", "--quiet", "--no-edit", "--no-overwrite-ignore", remote, cwd=path, check=False)
+        if pull.returncode != 0:
+            git("merge", "--abort", cwd=path, check=False)
+            raise Fail(f"could not merge {remote} into {branch} in {path}: "
+                       f"{(pull.stderr or pull.stdout).strip()} Commit or stash local changes, "
                        "or resolve it by hand.")
     behind = int(git("rev-list", "--count", f"HEAD..{base}", cwd=path).stdout.strip() or 0)
     uncommitted = git("status", "--porcelain", "--untracked-files=no", cwd=path).stdout.strip()
@@ -300,7 +301,7 @@ def cmd_start(issue: str) -> int:
         print(f"Not merging {behind} new commit(s) from {base}: {path} has uncommitted changes. "
               "Commit them and run start again to pick up spec fixes.", file=sys.stderr)
     elif behind:
-        merge = git("merge", "--quiet", "--no-edit", base, cwd=path, check=False)
+        merge = git("merge", "--quiet", "--no-edit", "--no-overwrite-ignore", base, cwd=path, check=False)
         if merge.returncode != 0:
             git("merge", "--abort", cwd=path, check=False)
             raise Fail(f"could not merge {base} into {branch} in {path}: "
@@ -609,28 +610,24 @@ def copy_file(source: Path, target: Path, root: Path) -> None:
 
 
 UPGRADE_SUBJECT = "Upgrade Triforce files from"
+UPGRADE_BRANCH = "triforce/upgrade"
 
 
-def check_resumable(path: Path, branch: str, base: str, has_remote: bool) -> None:
-    """Bring a leftover upgrade branch up to date without discarding anything, or fail."""
+def check_resumable(path: Path, branch: str, base: str, remote_head: str | None) -> None:
+    """Continue an existing upgrade branch only if it holds nothing but upgrade's own work."""
     leftover = git("status", "--porcelain", cwd=path).stdout.strip()
     if leftover:
         raise Fail(f"{path} has uncommitted or untracked files ({summarise(leftover.splitlines())}). "
                    "Commit, move or remove them, then run upgrade again.")
-    if has_remote:
-        remote = f"origin/{branch}"
-        if git("merge", "--quiet", "--ff-only", remote, cwd=path, check=False).returncode != 0:
-            raise Fail(f"{branch} and {remote} have diverged. Reconcile them by hand, then run upgrade again.")
+    head = git("rev-parse", "HEAD", cwd=path).stdout.strip()
+    if remote_head and head != remote_head:
+        raise Fail(f"{branch} in {path} differs from origin/{branch}. Push or reconcile it by hand, "
+                   "then run upgrade again.")
     subjects = git("log", "--no-merges", "--format=%s", f"{base}..HEAD", cwd=path).stdout.splitlines()
     foreign = [s for s in subjects if not s.startswith(UPGRADE_SUBJECT)]
     if foreign:
-        raise Fail(f"{branch} holds commits upgrade did not make ({summarise(foreign)}). Open its pull "
-                   f"request yourself (gh pr create --head {branch}), or delete the branch to start over.")
-    if int(git("rev-list", "--count", f"HEAD..{base}", cwd=path).stdout.strip() or 0):
-        merge = git("merge", "--quiet", "--no-edit", base, cwd=path, check=False)
-        if merge.returncode != 0:
-            git("merge", "--abort", cwd=path, check=False)
-            raise Fail(f"could not merge {base} into {branch}: {(merge.stderr or merge.stdout).strip()}")
+        raise Fail(f"{branch} holds commits upgrade did not make ({summarise(foreign)}). Finish that "
+                   "upgrade by hand, or merge or close its pull request first.")
 
 
 def cmd_upgrade(source: str | None, ref: str | None) -> int:
@@ -640,39 +637,43 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
     source = source or read_config().get("template")
     if not source:
         raise Fail(f"no template named: pass --from OWNER/REPO, or set \"template\" in {CONFIG}.")
-    git("fetch", "--quiet", "origin", cwd=main)
+    git("fetch", "--quiet", "--prune", "origin", cwd=main)
     base = default_base(main)
     with tempfile.TemporaryDirectory() as tmp:
         clone = Path(tmp) / "template"
         gh("repo", "clone", source, str(clone), "--", "--quiet", "--depth", "1",
            *(["--branch", ref] if ref else []))
         sha = git("rev-parse", "--short", "HEAD", cwd=clone).stdout.strip()
-        branch = f"triforce/upgrade-{sha}"
-        open_pr = gh_json("pr", "list", "--head", branch, "--state", "open", "--json", "number,url")
-        if open_pr:
-            print(f"An upgrade to {source}@{sha} is already open: {open_pr[0]['url']}. "
-                  "Merge or close it before running upgrade again.")
-            return 0
-        # No open pull request. A branch left by an earlier run is continued, never discarded: upgrade
-        # goes on only when everything on it is upgrade's own work, and stops otherwise.
+
+        # One upgrade pull request at a time: an open one gets the new commit, like any revision.
+        open_prs = gh_json("pr", "list", "--state", "open", "--json", "number,url,headRefName")
+        existing = next((pr for pr in open_prs if pr.get("headRefName") == UPGRADE_BRANCH
+                         or str(pr.get("headRefName", "")).startswith(UPGRADE_BRANCH + "-")), None)
+        branch = existing["headRefName"] if existing else UPGRADE_BRANCH
         has_local = git("rev-parse", "--verify", "-q", f"refs/heads/{branch}", cwd=main, check=False).returncode == 0
-        has_remote = git("rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}", cwd=main,
-                         check=False).returncode == 0
+        remote = git("rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}", cwd=main, check=False)
+        remote_head = remote.stdout.strip() if remote.returncode == 0 else None
         path = worktrees(main).get(branch)
         if path is None:
             path = main.parent / f"{main.name}.worktrees" / branch
             if has_local:
                 git("worktree", "add", "--quiet", str(path), branch, cwd=main)
-            elif has_remote:
+            elif remote_head:
                 git("worktree", "add", "--quiet", "--track", "-b", branch, str(path), f"origin/{branch}", cwd=main)
             else:
                 git("worktree", "add", "--quiet", "--no-track", "-b", branch, str(path), base, cwd=main)
-        resuming = has_local or has_remote
-        if resuming:
-            check_resumable(path, branch, base, has_remote)
-            print(f"Resuming the unfinished upgrade on {branch}.")
+        if has_local or remote_head:
+            check_resumable(path, branch, base, remote_head)
+            print(f"Updating {existing['url']}." if existing else f"Continuing the unfinished upgrade on {branch}.")
 
-        for name in template_files(clone):
+        files = template_files(clone)
+        targets = files + ["AGENTS.md", CONFIG]
+        ignored = ignored_files(path)
+        clash = [f for f in targets if any(f == i or (i.endswith("/") and f.startswith(i)) for i in ignored)]
+        if clash:
+            raise Fail(f"ignored files in {path} sit where upgrade writes ({summarise(clash)}). "
+                       "Move them, then run upgrade again.")
+        for name in files:
             copy_file(clone / name, path / name, path)
         agents_template, agents_project = clone / "AGENTS.md", path / "AGENTS.md"
         if agents_template.is_file():
@@ -693,38 +694,48 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
                                                     or (clone / name).read_bytes() != (path / name).read_bytes())]
 
         git("add", "-A", cwd=path)
-        if git("diff", "--cached", "--quiet", cwd=path, check=False).returncode != 0:
+        committed = git("diff", "--cached", "--quiet", cwd=path, check=False).returncode != 0
+        if committed:
             git("commit", "--quiet", "-m", f"{UPGRADE_SUBJECT} {source}@{sha}", cwd=path)
-        changed = git("diff", "--name-only", base, "HEAD", cwd=path).stdout.split()
+        changed = git("diff", "--name-only", f"{base}...HEAD", cwd=path).stdout.split()
         if not changed:
             print(f"Up to date with {source}@{sha}.")
-            ignored = ignored_files(path)
-            if ignored:
-                print(f"Kept {path}: it holds ignored files ({summarise(ignored)}). Remove it when you "
+            leftovers = ignored_files(path)
+            if leftovers:
+                print(f"Kept {path}: it holds ignored files ({summarise(leftovers)}). Remove it when you "
                       f"no longer need them: git worktree remove --force {path}")
             else:
-                # Tracked content matches the default branch and nothing else is there: nothing is lost.
+                # The branch adds nothing to the default branch and holds no other files: nothing is lost.
                 git("worktree", "remove", str(path), cwd=main)
                 git("branch", "-D", branch, cwd=main)
-            if has_remote:
+            if remote_head:
                 print(f"Branch {branch} is still on origin; delete it there when you no longer need it.")
             for name in differs:
                 print(f"Note: {name} differs from the template's; compare it by hand: "
                       f"https://github.com/{source}/blob/{sha}/{name}")
+            return 0
+        if existing and not committed:
+            print(f"{existing['url']} already has {source}@{sha}; nothing to add.")
             return 0
         git("push", "--quiet", "-u", "origin", branch, cwd=path)
 
     lines = [f"Brings the Triforce template's shared files up to {source}@{sha}.", "",
              "Changed:", *[f"- `{name}`" for name in changed], "",
              "`AGENTS.md` takes the template's text with this project's Tool Bindings and Project Commands "
-             "tables kept. Files the template no longer ships are not deleted."]
+             "tables kept. Files the template no longer ships are not deleted. Running upgrade again while "
+             "this is open adds the template's newer files here as another commit."]
     if differs:
         lines += ["", "Differs from the template, not changed (compare by hand):",
                   *[f"- [`{name}`](https://github.com/{source}/blob/{sha}/{name})" for name in differs]]
     lines += ["", "Review: check that no project-specific edit to these files is lost."]
-    url = gh("pr", "create", "--base", base.split("/", 1)[1], "--head", branch,
-             "--title", f"Upgrade Triforce to {source}@{sha}", "--body", "\n".join(lines)).stdout.strip()
-    print(f"Opened {url or 'the pull request'} from worktree {path}.")
+    title, body = f"Upgrade Triforce to {source}@{sha}", "\n".join(lines)
+    if existing:
+        gh("pr", "edit", str(existing["number"]), "--title", title, "--body", body)
+        print(f"Pushed {source}@{sha} to {existing['url']}. Ask the Reviewer to review it again.")
+    else:
+        url = gh("pr", "create", "--base", base.split("/", 1)[1], "--head", branch,
+                 "--title", title, "--body", body).stdout.strip()
+        print(f"Opened {url or 'the pull request'} from worktree {path}.")
     for name in differs:
         print(f"Note: {name} differs from the template's; compare it by hand.")
     return 0

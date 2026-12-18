@@ -61,9 +61,11 @@ if head == ["api", "graphql"]:
 if args and args[0] == "api":
     out({})
 if head == ["pr", "list"]:
-    if "--head" in args:
-        branch = args[args.index("--head") + 1]
-        out([pr for pr in state.get("open_prs", []) if pr.get("headRefName") == branch])
+    if args[args.index("--state") + 1] == "open":
+        prs = state.get("open_prs", [])
+        if "--head" in args:
+            prs = [pr for pr in prs if pr.get("headRefName") == args[args.index("--head") + 1]]
+        out(prs)
     out(state.get("merged_prs", []))
 if head == ["pr", "create"]:
     if state.get("pr_create_fails"):
