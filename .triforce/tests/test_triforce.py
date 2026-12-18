@@ -484,6 +484,18 @@ class Upgrade(TriforceTestCase):
         self.assertEqual(self.branch_file("scripts/triforce"), "newer script")
         self.assertEqual(git(self.repo, "rev-list", "--count", f"origin/main..origin/{UPGRADE}"), "2")
 
+    def test_open_upgrade_found_among_many_pull_requests(self) -> None:
+        self.assertOk(self.run_tri("upgrade"))
+        others = [{"headRefName": f"feat/{n}-x", "number": n, "url": f"https://github.com/owner/app/pull/{n}"}
+                  for n in range(1, 60)]
+        self.state["open_prs"] = others + [{"headRefName": UPGRADE, "number": 99,
+                                            "url": "https://github.com/owner/app/pull/99"}]
+        self.new_template_commit()
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertIn("pull/99", result.stdout)
+        self.assertEqual(len(self.pr_creates()), 1)
+
     def test_open_upgrade_without_template_change(self) -> None:
         self.assertOk(self.run_tri("upgrade"))
         self.state["open_prs"] = [{"headRefName": UPGRADE, "number": 99, "url": "https://github.com/owner/app/pull/99"}]

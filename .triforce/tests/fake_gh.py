@@ -61,12 +61,13 @@ if head == ["api", "graphql"]:
 if args and args[0] == "api":
     out({})
 if head == ["pr", "list"]:
+    limit = int(args[args.index("--limit") + 1]) if "--limit" in args else 30
     if args[args.index("--state") + 1] == "open":
         prs = state.get("open_prs", [])
         if "--head" in args:
             prs = [pr for pr in prs if pr.get("headRefName") == args[args.index("--head") + 1]]
-        out(prs)
-    out(state.get("merged_prs", []))
+        out(prs[:limit])
+    out(state.get("merged_prs", [])[:limit])
 if head == ["pr", "create"]:
     if state.get("pr_create_fails"):
         fail("pull request create failed: network error")

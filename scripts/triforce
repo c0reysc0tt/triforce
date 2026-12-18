@@ -63,6 +63,7 @@ SPEC_FILES = ("requirements.md", "design.md", "tasks.md")
 SLUG_RE = re.compile(r"specs/([a-z0-9][a-z0-9-]*)/?")
 CI_APPEAR_SECONDS = int(os.environ.get("TRIFORCE_CI_APPEAR_SECONDS", "180"))
 TEMPLATE_MARKER = Path(".triforce") / "TEMPLATE.md"
+LIST_LIMIT = 10000  # gh cuts lists short (30 by default); the board holds every project's issues
 # Files a project takes from the template unchanged. A path ending in / covers every file under it.
 UPGRADE_FILES = (
     ".agents/skills/spec-workflow/",
@@ -239,7 +240,7 @@ def cmd_status(issue: str, status: str) -> int:
 def cmd_next() -> int:
     board = load_board()
     prefix = issue_url_prefix(repo_slug())
-    items = gh_json("project", "item-list", *board_args(board), "--format", "json", "--limit", "1000")["items"]
+    items = gh_json("project", "item-list", *board_args(board), "--format", "json", "--limit", str(LIST_LIMIT))["items"]
     ready = sorted(
         item["content"]["number"]
         for item in items
@@ -339,7 +340,7 @@ def merged_worktrees(main: Path, keep: str | None = None) -> list[tuple[str, Pat
                   if b.startswith("feat/") and b != keep and p != main}
     if not candidates:
         return []
-    listing = gh("pr", "list", "--state", "merged", "--limit", "200",
+    listing = gh("pr", "list", "--state", "merged", "--limit", str(LIST_LIMIT),
                  "--json", "headRefName,headRefOid", check=False)
     try:
         merged = {pr["headRefName"]: pr["headRefOid"] for pr in json.loads(listing.stdout)}
@@ -415,7 +416,7 @@ def board_status(issue: str) -> str | None:
     """The issue's current status on the board, or None if it is not on the board."""
     board = load_board()
     prefix = issue_url_prefix(repo_slug())
-    items = gh_json("project", "item-list", *board_args(board), "--format", "json", "--limit", "1000")["items"]
+    items = gh_json("project", "item-list", *board_args(board), "--format", "json", "--limit", str(LIST_LIMIT))["items"]
     for item in items:
         content = item.get("content") or {}
         if str(content.get("url", "")).lower() == f"{prefix}{issue}":
@@ -512,7 +513,7 @@ def cmd_review(pr: str, verdict: str, sha: str, body_file: str, comments_file: s
 
 def cmd_setup_board(title: str) -> int:
     login = gh_json("api", "user")["login"]
-    projects = gh_json("project", "list", "--owner", login, "--format", "json", "--limit", "200")["projects"]
+    projects = gh_json("project", "list", "--owner", login, "--format", "json", "--limit", str(LIST_LIMIT))["projects"]
     existing = next((p for p in projects if p.get("title") == title and not p.get("closed")), None)
     created = existing is None
     number = existing["number"] if existing else \
@@ -646,7 +647,9 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
         sha = git("rev-parse", "--short", "HEAD", cwd=clone).stdout.strip()
 
         # One upgrade pull request at a time: an open one gets the new commit, like any revision.
-        open_prs = gh_json("pr", "list", "--state", "open", "--json", "number,url,headRefName")
+        # gh lists 30 pull requests unless told otherwise; ask for every open one.
+        open_prs = gh_json("pr", "list", "--state", "open", "--limit", str(LIST_LIMIT),
+                           "--json", "number,url,headRefName")
         existing = next((pr for pr in open_prs if pr.get("headRefName") == UPGRADE_BRANCH
                          or str(pr.get("headRefName", "")).startswith(UPGRADE_BRANCH + "-")), None)
         branch = existing["headRefName"] if existing else UPGRADE_BRANCH

@@ -14,6 +14,7 @@ This repository is the Triforce template source. The lifecycle in `AGENTS.md` (s
 - Write documents as descriptions of how the system works, without before/after framing.
 - Stay tool-agnostic: shipped files name roles (Planner, Worker, Reviewer), not tools, except the Tool Bindings table in `AGENTS.md` and each tool's own config files. Do not prescribe how the Owner opens or arranges their tools.
 - Scripts never destroy what Git cannot give back unless the Owner asks for it by name. Uncommitted changes, untracked files, ignored files and unpushed commits count as the Owner's: before `git worktree remove`, `reset --hard`, `clean`, `rmtree`, a forced push or a merge abort, check for them and stop or keep the worktree if any exist. `git worktree remove` without `--force` still deletes ignored files, and a plain `git merge` overwrites an ignored file when the incoming commit tracks its path: merges use `--no-overwrite-ignore`, and rebases are not used. Every such guard gets a test that fails when the guard is removed.
+- Every `gh` listing passes `--limit` (`LIST_LIMIT` in `scripts/triforce`): `gh` returns 30 entries by default, and the shared board holds every project's issues.
 - Before committing, run the template checks below and keep them passing.
 
 ## Template checks
