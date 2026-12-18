@@ -312,6 +312,8 @@ class InitProject(unittest.TestCase):
         self.assertIn("docs/triforce.md", readme)
         self.assertIn("Project Commands", result.stdout)
         self.assertIn("Board not set up", result.stdout)
+        config = json.loads((self.repo / "triforce.json").read_text())
+        self.assertEqual(config["template"], self.template_repo())
 
     def test_name_argument(self) -> None:
         self.assertEqual(self.run_init("Shiny App").returncode, 0)

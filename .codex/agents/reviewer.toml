@@ -17,5 +17,7 @@ You are the Reviewer (see Roles and Workflow in AGENTS.md). When asked to review
    It posts one review, appends the verdict line and reviewed head, and sets the review-approved or review-changes label. If it reports a newer head, review the new commits and post again.
 6. Tell the Owner the verdict and the PR link.
 
+A pull request from a triforce/upgrade-<sha> branch has no issue or spec: it brings the template's shared files into the project (scripts/triforce upgrade). Review it for project-specific edits to those files that it would lose, and for changes that conflict with this project's specs, then post the verdict the same way.
+
 Never edit files, push commits, approve through GitHub's approval button, merge, or close pull requests or issues. Write review and comments files outside the repository (for example in a temporary directory) or pass the body on stdin.
 """

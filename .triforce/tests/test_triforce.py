@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
 import json
 import os
 import shutil
@@ -32,6 +34,15 @@ AGENTS = """# Rules
 ## Next section
 | Format check | `false` |
 """
+
+
+GIT_IDENTITY = {"GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.com"}
+
+
+def commit_all(path: Path, message: str) -> None:
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "-m", message)
 
 
 def item(number: int, status: str, repo: str = "owner/app") -> dict:
@@ -72,7 +83,7 @@ class TriforceTestCase(unittest.TestCase):
                 env: dict | None = None) -> subprocess.CompletedProcess:
         state_file = self.tmp / "state.json"
         state_file.write_text(json.dumps(self.state))
-        full_env = {**os.environ, "TRIFORCE_GH": str(FAKE_GH), "FAKE_GH_STATE": str(state_file),
+        full_env = {**os.environ, **GIT_IDENTITY, "TRIFORCE_GH": str(FAKE_GH), "FAKE_GH_STATE": str(state_file),
                     "FAKE_GH_LOG": str(self.log), "TRIFORCE_CI_APPEAR_SECONDS": "0", **(env or {})}
         return subprocess.run([sys.executable, str(TRIFORCE), *args], cwd=cwd or self.repo,
                               capture_output=True, text=True, input=stdin, env=full_env)
@@ -231,6 +242,194 @@ class Start(TriforceTestCase):
     def test_works_from_inside_a_worktree(self) -> None:
         self.assertOk(self.run_tri("start", "7"))
         self.assertOk(self.run_tri("start", "7", cwd=self.worktree()))
+
+    def test_merges_spec_fix_from_default_branch(self) -> None:
+        self.assertOk(self.run_tri("start", "7"))
+        (self.worktree() / "work.txt").write_text("work\n")
+        commit_all(self.worktree(), "work")
+        (self.repo / "specs" / "widget" / "design.md").write_text("# design, fixed\n")
+        commit_all(self.repo, "fix design")
+        git(self.repo, "push", "-q")
+        result = self.run_tri("start", "7")
+        self.assertOk(result)
+        self.assertIn("Merged 1 new commit(s) from origin/main", result.stdout)
+        self.assertEqual((self.worktree() / "specs" / "widget" / "design.md").read_text(), "# design, fixed\n")
+        self.assertTrue((self.worktree() / "work.txt").exists())
+
+    def test_up_to_date_branch_is_not_merged(self) -> None:
+        self.assertOk(self.run_tri("start", "7"))
+        self.assertNotIn("Merged", self.run_tri("start", "7").stdout)
+
+    def test_merge_conflict_is_aborted(self) -> None:
+        self.assertOk(self.run_tri("start", "7"))
+        (self.worktree() / "AGENTS.md").write_text("branch\n")
+        commit_all(self.worktree(), "branch edit")
+        (self.repo / "AGENTS.md").write_text("main\n")
+        commit_all(self.repo, "main edit")
+        git(self.repo, "push", "-q")
+        result = self.run_tri("start", "7")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not merge origin/main", result.stderr)
+        self.assertEqual((self.worktree() / "AGENTS.md").read_text(), "branch\n")
+        self.assertEqual(git(self.worktree(), "status", "--porcelain"), "")
+
+
+class Cleanup(TriforceTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.state["issues"]["8"] = {"state": "OPEN", "title": "Gadget", "body": "Spec: specs/widget/"}
+        self.assertOk(self.run_tri("start", "7"))
+        self.old = self.tmp / "app.worktrees" / "feat" / "7-widget"
+        git(self.old, "push", "-q", "origin", "feat/7-widget")
+        self.state["merged_prs"] = [{"headRefName": "feat/7-widget", "headRefOid": git(self.old, "rev-parse", "HEAD")}]
+
+    def test_removes_merged_worktree(self) -> None:
+        result = self.run_tri("start", "8")
+        self.assertOk(result)
+        self.assertIn("Removed merged worktree", result.stdout)
+        self.assertFalse(self.old.exists())
+        self.assertEqual(git(self.repo, "branch", "--list", "feat/7-widget"), "")
+
+    def test_keeps_worktree_with_local_changes(self) -> None:
+        (self.old / "notes.txt").write_text("unsaved\n")
+        result = self.run_tri("start", "8")
+        self.assertOk(result)
+        self.assertIn("Kept", result.stderr)
+        self.assertTrue((self.old / "notes.txt").exists())
+
+    def test_keeps_worktree_with_commits_after_merge(self) -> None:
+        (self.old / "more.txt").write_text("more\n")
+        commit_all(self.old, "after merge")
+        self.assertOk(self.run_tri("start", "8"))
+        self.assertTrue(self.old.exists())
+
+    def test_keeps_unmerged_worktree(self) -> None:
+        self.state["merged_prs"] = []
+        self.assertOk(self.run_tri("start", "8"))
+        self.assertTrue(self.old.exists())
+
+    def test_keeps_worktree_it_runs_in(self) -> None:
+        result = self.run_tri("start", "8", cwd=self.old)
+        self.assertOk(result)
+        self.assertTrue(self.old.exists())
+        self.assertIn("you are inside it", result.stderr)
+
+
+TEMPLATE_AGENTS = """# Rules, version 2
+
+## Tool Bindings
+| Role | Tool |
+| --- | --- |
+| Worker | DefaultTool |
+
+New template text.
+
+## Project Commands
+| Purpose | Command |
+| --- | --- |
+| Format check | _not set_ |
+
+## Tail
+"""
+
+
+class Upgrade(TriforceTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.template = self.tmp / "template"
+        files = {
+            "scripts/triforce": "new script\n",
+            ".codex/agents/reviewer.toml": "reviewer v2\n",
+            ".agents/skills/spec-workflow/SKILL.md": "skill v2\n",
+            ".github/workflows/ci.yml": "template ci\n",
+            ".triforce/TEMPLATE.md": "template_repo: owner/template\n",
+            "docs/README.md": "template notes\n",
+            "AGENTS.md": TEMPLATE_AGENTS,
+        }
+        for name, text in files.items():
+            (self.template / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.template / name).write_text(text)
+        (self.template / ".claude" / "skills").mkdir(parents=True)
+        os.symlink("../../.agents/skills/spec-workflow", self.template / ".claude" / "skills" / "spec-workflow")
+        git(self.template, "init", "-q")
+        commit_all(self.template, "template")
+        self.sha = git(self.template, "rev-parse", "--short", "HEAD")
+        self.state["template_path"] = str(self.template)
+        agents = AGENTS.format(unit="`true`").replace(
+            "## Project Commands", "## Tool Bindings\n| Role | Tool |\n| --- | --- |\n| Worker | MyTool |\n\n## Project Commands")
+        (self.repo / "AGENTS.md").write_text(agents)
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs" / "README.md").write_text("project notes\n")
+        (self.repo / ".github" / "workflows").mkdir(parents=True)
+        (self.repo / ".github" / "workflows" / "ci.yml").write_text("project ci\n")
+        config = json.loads((self.repo / "triforce.json").read_text())
+        (self.repo / "triforce.json").write_text(json.dumps({**config, "template": "owner/template"}))
+        commit_all(self.repo, "project")
+        git(self.repo, "push", "-q")
+
+    def branch_file(self, name: str) -> str:
+        return git(self.repo, "show", f"origin/triforce/upgrade-{self.sha}:{name}")
+
+    def test_opens_pull_request(self) -> None:
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertIn("pull/99", result.stdout)
+        self.assertEqual(self.branch_file("scripts/triforce"), "new script")
+        self.assertEqual(self.branch_file(".codex/agents/reviewer.toml"), "reviewer v2")
+        self.assertEqual(self.branch_file(".claude/skills/spec-workflow"), "../../.agents/skills/spec-workflow")
+        self.assertEqual(self.branch_file("docs/README.md"), "project notes")
+        self.assertEqual(self.branch_file(".github/workflows/ci.yml"), "project ci")
+        agents = self.branch_file("AGENTS.md")
+        self.assertIn("New template text.", agents)
+        self.assertIn("| Worker | MyTool |", agents)
+        self.assertNotIn("DefaultTool", agents)
+        self.assertIn("echo lint-ran", agents)
+        self.assertIn("## Tail", agents)
+        self.assertNotIn(".triforce/TEMPLATE.md", git(self.repo, "ls-tree", "-r", "--name-only",
+                                                       f"origin/triforce/upgrade-{self.sha}"))
+        [create] = [c["args"] for c in self.calls() if c["args"][:2] == ["pr", "create"]]
+        body = create[create.index("--body") + 1]
+        self.assertIn("`scripts/triforce`", body)
+        self.assertIn(f"owner/template/blob/{self.sha}/.github/workflows/ci.yml", body)
+        self.assertEqual(create[create.index("--base") + 1], "main")
+        self.assertEqual(git(self.repo, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+
+    def test_second_run_refuses_existing_branch(self) -> None:
+        self.assertOk(self.run_tri("upgrade"))
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("already exists", result.stderr)
+
+    def test_up_to_date(self) -> None:
+        for name in ("scripts/triforce", ".codex/agents/reviewer.toml", ".agents/skills/spec-workflow/SKILL.md"):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text((self.template / name).read_text())
+        (self.repo / ".claude" / "skills").mkdir(parents=True)
+        os.symlink("../../.agents/skills/spec-workflow", self.repo / ".claude" / "skills" / "spec-workflow")
+        agents = (self.repo / "AGENTS.md").read_text()
+        loader = importlib.machinery.SourceFileLoader("triforce_script", str(TRIFORCE))
+        tri = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(tri)
+        (self.repo / "AGENTS.md").write_text(tri.merge_agents(TEMPLATE_AGENTS, agents))
+        commit_all(self.repo, "already upgraded")
+        git(self.repo, "push", "-q")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertIn(f"Up to date with owner/template@{self.sha}", result.stdout)
+        self.assertIn("ci.yml differs", result.stdout)
+        self.assertEqual(git(self.repo, "branch", "--list", "triforce/*"), "")
+
+    def test_from_overrides_config(self) -> None:
+        (self.repo / "triforce.json").write_text('{"board": null}')
+        self.assertIn("--from", self.run_tri("upgrade").stderr)
+        self.assertOk(self.run_tri("upgrade", "--from", "owner/template"))
+
+    def test_refuses_in_template(self) -> None:
+        (self.repo / ".triforce").mkdir()
+        (self.repo / ".triforce" / "TEMPLATE.md").write_text("template_repo: owner/app\n")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("template repository", result.stderr)
 
 
 class Check(TriforceTestCase):

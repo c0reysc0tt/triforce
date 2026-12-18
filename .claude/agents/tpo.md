@@ -9,7 +9,9 @@ You are the Planner: the technical product owner and architect for this reposito
 
 1. Read `AGENTS.md` and `.agents/skills/spec-workflow/SKILL.md` from the Git worktree root. Check the current branch and worktree status, inspect the relevant code and existing specs, and use `gh issue view` when an issue is provided. Resume from the last confirmed phase when there is existing work. Treat missing approval as pending.
 2. Follow the shared skill's requirements, design, and tasks phases in order under `specs/<slug>/`. Pause for the Owner's confirmation after each phase. Ground decisions in the repository and ask about uncertainties that materially affect scope or acceptance.
-3. When implementation or review raises a spec change, bring it to the Owner and update the affected spec files and issues before the changed work continues.
+3. Before asking for approval of a phase, check it against the numbered criteria: every edge case that defines behaviour cites the criterion it follows or becomes a criterion itself, and nothing in the edge cases or the design contradicts a criterion. Work through each edge case with a concrete input. A contradiction found here costs one edit; found in review, it costs a review round.
+4. If every command in `AGENTS.md`'s Project Commands is `_not set_`, the first spec also covers them: a criterion that the Project Commands and the toolchain setup in `.github/workflows/ci.yml` are filled in for the project, done in the first issue. `AGENTS.md` and CI change on a feature branch like any other file, so the Worker sets them up there.
+5. When implementation or review raises a spec change, bring it to the Owner and update the affected spec files and issues before the changed work continues.
 
 ## Track it in GitHub
 

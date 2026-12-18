@@ -2,8 +2,10 @@
 """Triforce workflow commands, shared by the Owner and every agent role.
 
   triforce next                     print the next Ready issue that can start
-  triforce start <issue>            claim an issue: worktree on feat/<issue>-<slug>, status In Progress
-                                    (an issue already In Review stays there)
+  triforce start <issue>            claim an issue: worktree on feat/<issue>-<slug>, brought up to date
+                                    with its pushed commits and the default branch, status In Progress
+                                    (an issue already In Review stays there); removes worktrees whose
+                                    pull request has merged
   triforce status <issue> <status>  set an issue's board status: Ready, In Progress, In Review, Done
   triforce check <fast|full|setup>  run the Project Commands from AGENTS.md
   triforce ci <pr>                  wait for the pull request's CI checks; non-zero exit if any fail
@@ -12,6 +14,9 @@
                                     post the Reviewer's review and set its verdict label
   triforce setup-board [--title T]  find or create the Owner's board, link this repository,
                                     create labels and write triforce.json
+  triforce upgrade [--from OWNER/REPO] [--ref REF]
+                                    Owner only: open a pull request that brings the template's shared
+                                    files into this project (template from triforce.json by default)
 
 Needs git and an authenticated gh (board commands need the `project` scope).
 Set TRIFORCE_GH to use another gh executable.
@@ -23,8 +28,10 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -50,6 +57,26 @@ CHECK_SETS = {
 SPEC_FILES = ("requirements.md", "design.md", "tasks.md")
 SLUG_RE = re.compile(r"specs/([a-z0-9][a-z0-9-]*)/?")
 CI_APPEAR_SECONDS = int(os.environ.get("TRIFORCE_CI_APPEAR_SECONDS", "180"))
+TEMPLATE_MARKER = Path(".triforce") / "TEMPLATE.md"
+# Files a project takes from the template unchanged. A path ending in / covers every file under it.
+UPGRADE_FILES = (
+    ".agents/skills/spec-workflow/",
+    ".claude/agents/tpo.md",
+    ".claude/settings.json",
+    ".claude/skills/spec-workflow",
+    ".codex/",
+    ".opencode/",
+    ".github/workflows/review-label.yml",
+    "docs/triforce.md",
+    "opencode.jsonc",
+    "scripts/check-spec-gate.py",
+    "scripts/init-project",
+    "scripts/triforce",
+)
+# AGENTS.md takes the template's text but keeps the project's own copy of these tables.
+AGENTS_KEPT_TABLES = ("## Tool Bindings", "## Project Commands")
+# Files every project changes; upgrade reports a difference instead of overwriting them.
+UPGRADE_COMPARE = (".github/workflows/ci.yml",)
 
 
 class Fail(Exception):
@@ -94,10 +121,35 @@ def repo_root() -> Path:
     return Path(git("rev-parse", "--show-toplevel", cwd=Path.cwd()).stdout.strip())
 
 
+_MAIN_ROOT: list[Path] = []
+
+
 def main_root() -> Path:
     """The main worktree, where triforce.json lives."""
-    porcelain = git("worktree", "list", "--porcelain", cwd=Path.cwd()).stdout
-    return Path(porcelain.splitlines()[0].split(" ", 1)[1])
+    if not _MAIN_ROOT:
+        porcelain = git("worktree", "list", "--porcelain", cwd=Path.cwd()).stdout
+        _MAIN_ROOT.append(Path(porcelain.splitlines()[0].split(" ", 1)[1]))
+    return _MAIN_ROOT[0]
+
+
+def default_base(main: Path) -> str:
+    """The remote default branch, such as origin/main."""
+    head = git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", cwd=main, check=False)
+    return head.stdout.strip() if head.returncode == 0 else "origin/main"
+
+
+def read_config() -> dict:
+    try:
+        config = json.loads((main_root() / CONFIG).read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def write_config(**values) -> None:
+    config = read_config()
+    config.update(values)
+    (main_root() / CONFIG).write_text(json.dumps(config, indent=2) + "\n")
 
 
 def worktrees(cwd: Path) -> dict[str, Path]:
@@ -117,10 +169,8 @@ def repo_slug() -> str:
 
 
 def load_board() -> dict:
-    path = main_root() / CONFIG
-    try:
-        board = json.loads(path.read_text()).get("board")
-    except (OSError, json.JSONDecodeError, AttributeError):
+    board = read_config().get("board")
+    if not isinstance(board, dict):
         board = None
     if not board or not board.get("owner") or not board.get("number"):
         raise Fail(f"no board configured in {CONFIG}: run `scripts/triforce setup-board`.")
@@ -217,7 +267,9 @@ def cmd_start(issue: str) -> int:
     slug = match.group(1)
     branch = f"feat/{issue}-{slug}"
     main = main_root()
-    git("fetch", "--quiet", "origin", cwd=main)
+    git("fetch", "--quiet", "--prune", "origin", cwd=main)
+    remove_merged_worktrees(main, keep=branch)
+    base = default_base(main)
     remote = f"origin/{branch}"
     has_remote = git("rev-parse", "--verify", "-q", f"refs/remotes/{remote}", cwd=main, check=False).returncode == 0
     has_local = git("rev-parse", "--verify", "-q", f"refs/heads/{branch}", cwd=main, check=False).returncode == 0
@@ -230,8 +282,6 @@ def cmd_start(issue: str) -> int:
         elif has_remote:
             git("worktree", "add", "--quiet", "--track", "-b", branch, str(path), remote, cwd=main)
         else:
-            head = git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", cwd=main, check=False)
-            base = head.stdout.strip() if head.returncode == 0 else "origin/main"
             git("worktree", "add", "--quiet", "--no-track", "-b", branch, str(path), base, cwd=main)
     if has_remote:
         rebase = git("rebase", "--quiet", remote, cwd=path, check=False)
@@ -240,6 +290,16 @@ def cmd_start(issue: str) -> int:
             raise Fail(f"could not rebase {branch} onto {remote} in {path}: "
                        f"{(rebase.stderr or rebase.stdout).strip()} Commit or stash local changes, "
                        "or resolve it by hand.")
+    behind = int(git("rev-list", "--count", f"HEAD..{base}", cwd=path).stdout.strip() or 0)
+    if behind:
+        merge = git("merge", "--quiet", "--no-edit", base, cwd=path, check=False)
+        if merge.returncode != 0:
+            git("merge", "--abort", cwd=path, check=False)
+            raise Fail(f"could not merge {base} into {branch} in {path}: "
+                       f"{(merge.stderr or merge.stdout).strip()} Commit or stash local changes, "
+                       "or resolve the conflict by hand.")
+        print(f"Merged {behind} new commit(s) from {base} into {branch}, spec changes included; "
+              "re-read the spec, and push the merge with your next change.")
 
     missing = [name for name in SPEC_FILES
                if not (path / "specs" / slug / name).is_file()
@@ -256,6 +316,38 @@ def cmd_start(issue: str) -> int:
         cmd_status(issue, "In Progress")
     print(f"Worktree: {path}\nBranch:   {branch}\nSpec:     specs/{slug}/")
     return 0
+
+
+def remove_merged_worktrees(main: Path, keep: str) -> None:
+    """Remove feature worktrees whose pull request merged, when nothing local would be lost."""
+    candidates = {b: p for b, p in worktrees(main).items()
+                  if b.startswith("feat/") and b != keep and p != main}
+    if not candidates:
+        return
+    here = Path.cwd().resolve()
+    listing = gh("pr", "list", "--state", "merged", "--limit", "200",
+                 "--json", "headRefName,headRefOid", check=False)
+    try:
+        merged = {pr["headRefName"]: pr["headRefOid"] for pr in json.loads(listing.stdout)}
+    except (json.JSONDecodeError, KeyError, TypeError):
+        print("Warning: could not list merged pull requests; leaving old worktrees.", file=sys.stderr)
+        return
+    for branch, path in sorted(candidates.items()):
+        if branch not in merged:
+            continue
+        head = git("rev-parse", "HEAD", cwd=path, check=False).stdout.strip()
+        dirty = git("status", "--porcelain", cwd=path, check=False).stdout.strip()
+        inside = here == path.resolve() or path.resolve() in here.parents
+        if head != merged[branch] or dirty or inside:
+            why = "you are inside it" if inside else "it has local changes or commits"
+            print(f"Kept {path}: {branch} merged, but {why}.", file=sys.stderr)
+            continue
+        removed = git("worktree", "remove", str(path), cwd=main, check=False)
+        if removed.returncode != 0:
+            print(f"Warning: could not remove {path}: {removed.stderr.strip()}", file=sys.stderr)
+            continue
+        git("branch", "-D", branch, cwd=main, check=False)
+        print(f"Removed merged worktree {path} ({branch}).")
 
 
 def board_status(issue: str) -> str | None:
@@ -399,9 +491,119 @@ def cmd_setup_board(title: str) -> int:
     if gh("project", "link", *board_args(board), "--repo", slug, check=False).returncode != 0:
         print(f"Warning: could not link {slug} to the board; items can still be added.", file=sys.stderr)
     ensure_labels()
-    (main_root() / CONFIG).write_text(json.dumps({"board": board}, indent=2) + "\n")
+    write_config(board=board)
     verb = "Created" if created else "Using"
     print(f"{verb} board {title!r} (#{number}) owned by {login}; wrote {CONFIG}.")
+    return 0
+
+
+def table_span(text: str, heading: str) -> tuple[int, int] | None:
+    """Character span of the first Markdown table under a level-2 heading."""
+    start = text.find(heading + "\n")
+    if start < 0:
+        return None
+    end_section = text.find("\n## ", start + len(heading))
+    end_section = len(text) if end_section < 0 else end_section + 1
+    offset = start
+    span_start = span_end = None
+    for line in text[start:end_section].splitlines(keepends=True):
+        if line.startswith("|"):
+            if span_start is None:
+                span_start = offset
+            span_end = offset + len(line)
+        elif span_start is not None:
+            break
+        offset += len(line)
+    return None if span_start is None else (span_start, span_end)
+
+
+def merge_agents(template_text: str, project_text: str) -> str:
+    for heading in AGENTS_KEPT_TABLES:
+        theirs, ours = table_span(template_text, heading), table_span(project_text, heading)
+        if theirs and ours:
+            template_text = template_text[:theirs[0]] + project_text[ours[0]:ours[1]] + template_text[theirs[1]:]
+    return template_text
+
+
+def template_files(clone: Path) -> list[str]:
+    tracked = git("ls-files", cwd=clone).stdout.splitlines()
+    return sorted(f for f in tracked
+                  if any(f == entry or (entry.endswith("/") and f.startswith(entry)) for entry in UPGRADE_FILES))
+
+
+def copy_file(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink() or (target.exists() and source.is_symlink()):
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+    if source.is_symlink():
+        os.symlink(os.readlink(source), target)
+    else:
+        shutil.copy2(source, target)
+
+
+def cmd_upgrade(source: str | None, ref: str | None) -> int:
+    main = main_root()
+    if (main / TEMPLATE_MARKER).exists():
+        raise Fail("this is the template repository; upgrade runs in projects created from it.")
+    source = source or read_config().get("template")
+    if not source:
+        raise Fail(f"no template named: pass --from OWNER/REPO, or set \"template\" in {CONFIG}.")
+    git("fetch", "--quiet", "origin", cwd=main)
+    base = default_base(main)
+    with tempfile.TemporaryDirectory() as tmp:
+        clone = Path(tmp) / "template"
+        gh("repo", "clone", source, str(clone), "--", "--quiet", "--depth", "1",
+           *(["--branch", ref] if ref else []))
+        sha = git("rev-parse", "--short", "HEAD", cwd=clone).stdout.strip()
+        branch = f"triforce/upgrade-{sha}"
+        if git("rev-parse", "--verify", "-q", f"refs/heads/{branch}", cwd=main, check=False).returncode == 0 \
+                or git("rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}", cwd=main,
+                       check=False).returncode == 0:
+            raise Fail(f"branch {branch} already exists: merge or close that upgrade first.")
+        path = main.parent / f"{main.name}.worktrees" / branch
+        git("worktree", "add", "--quiet", "--no-track", "-b", branch, str(path), base, cwd=main)
+
+        for name in template_files(clone):
+            copy_file(clone / name, path / name)
+        agents_template, agents_project = clone / "AGENTS.md", path / "AGENTS.md"
+        if agents_template.is_file():
+            merged = agents_template.read_text(encoding="utf-8")
+            if agents_project.is_file():
+                merged = merge_agents(merged, agents_project.read_text(encoding="utf-8"))
+            agents_project.write_text(merged, encoding="utf-8")
+        differs = [name for name in UPGRADE_COMPARE
+                   if (clone / name).is_file() and (not (path / name).is_file()
+                                                    or (clone / name).read_bytes() != (path / name).read_bytes())]
+
+        git("add", "-A", cwd=path)
+        changed = git("diff", "--cached", "--name-only", cwd=path).stdout.split()
+        if not changed:
+            git("worktree", "remove", "--force", str(path), cwd=main)
+            git("branch", "-D", branch, cwd=main)
+            print(f"Up to date with {source}@{sha}.")
+            for name in differs:
+                print(f"Note: {name} differs from the template's; compare it by hand: "
+                      f"https://github.com/{source}/blob/{sha}/{name}")
+            return 0
+        git("commit", "--quiet", "-m", f"Upgrade Triforce files from {source}@{sha}", cwd=path)
+        git("push", "--quiet", "-u", "origin", branch, cwd=path)
+
+    lines = [f"Brings the Triforce template's shared files up to {source}@{sha}.", "",
+             "Changed:", *[f"- `{name}`" for name in changed], "",
+             "`AGENTS.md` takes the template's text with this project's Tool Bindings and Project Commands "
+             "tables kept. Files the template no longer ships are not deleted."]
+    if differs:
+        lines += ["", "Differs from the template, not changed (compare by hand):",
+                  *[f"- [`{name}`](https://github.com/{source}/blob/{sha}/{name})" for name in differs]]
+    lines += ["", "Review: check that no project-specific edit to these files is lost."]
+    url = gh("pr", "create", "--base", base.split("/", 1)[1], "--head", branch,
+             "--title", f"Upgrade Triforce to {source}@{sha}", "--body", "\n".join(lines)).stdout.strip()
+    print(f"Opened {url or 'the pull request'} from worktree {path}.")
+    for name in differs:
+        print(f"Note: {name} differs from the template's; compare it by hand.")
     return 0
 
 
@@ -420,6 +622,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--body-file", required=True)
     p.add_argument("--comments")
     p = sub.add_parser("setup-board"); p.add_argument("--title", default=DEFAULT_BOARD_TITLE)
+    p = sub.add_parser("upgrade"); p.add_argument("--from", dest="source"); p.add_argument("--ref")
     args = parser.parse_args(argv)
     try:
         if args.command == "next":
@@ -434,6 +637,8 @@ def main(argv: list[str]) -> int:
             return cmd_ci(args.pr)
         if args.command == "review":
             return cmd_review(args.pr, args.verdict, args.sha, args.body_file, args.comments)
+        if args.command == "upgrade":
+            return cmd_upgrade(args.source, args.ref)
         return cmd_setup_board(args.title)
     except Fail as error:
         print(f"triforce: {error}", file=sys.stderr)

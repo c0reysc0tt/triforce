@@ -4,6 +4,7 @@ call is appended to $FAKE_GH_LOG as {"args": [...], "stdin": "..."}."""
 
 import json
 import os
+import subprocess
 import sys
 
 args = sys.argv[1:]
@@ -59,6 +60,14 @@ if head == ["api", "graphql"]:
     out({"data": {}})
 if args and args[0] == "api":
     out({})
+if head == ["pr", "list"]:
+    out(state.get("merged_prs", []))
+if head == ["pr", "create"]:
+    print(f"https://github.com/{repo}/pull/99")
+    sys.exit(0)
+if head == ["repo", "clone"]:
+    subprocess.run(["git", "clone", "-q", state["template_path"], args[3]], check=True)
+    sys.exit(0)
 if head == ["pr", "view"]:
     out({"headRefOid": state.get("head", "")})
 if head == ["pr", "checks"]:

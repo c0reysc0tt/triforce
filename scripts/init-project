@@ -23,6 +23,19 @@ fi
 
 name=${1:-$(basename "$root")}
 
+# Remember the template, so `scripts/triforce upgrade` knows where updates come from.
+TEMPLATE="$template" python3 - <<'PY'
+import json, os
+from pathlib import Path
+path = Path("triforce.json")
+try:
+    config = json.loads(path.read_text())
+except (OSError, ValueError):
+    config = {}
+config["template"] = os.environ["TEMPLATE"] or None
+path.write_text(json.dumps(config, indent=2) + "\n")
+PY
+
 rm -rf .triforce
 cat > README.md <<EOF
 # $name
@@ -43,7 +56,9 @@ Initialised $name from the Triforce template.
 $board_step
 
 Next steps:
-  1. Fill in the Project Commands table in AGENTS.md, and add your toolchain setup to .github/workflows/ci.yml.
+  1. Review and commit:  git add -A && git commit -m "Initialise project from Triforce template" && git push
   2. Set up a tool for each role as described in docs/triforce.md.
-  3. Review and commit:  git add -A && git commit -m "Initialise project from Triforce template"
+  3. Plan the first feature with the Planner. Its first spec also fills in the Project Commands
+     in AGENTS.md and the toolchain setup in .github/workflows/ci.yml, so the Worker sets them
+     up on that feature's branch.
 EOF
