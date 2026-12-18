@@ -5,7 +5,9 @@
   triforce start <issue>            claim an issue: worktree on feat/<issue>-<slug>, brought up to date
                                     with its pushed commits and the default branch, status In Progress
                                     (an issue already In Review stays there); removes worktrees whose
-                                    pull request has merged
+                                    pull request has merged and that hold no ignored files
+  triforce clean [--yes]            Owner only: list merged worktrees, ignored files included;
+                                    with --yes, remove them
   triforce status <issue> <status>  set an issue's board status: Ready, In Progress, In Review, Done
   triforce check <fast|full|setup>  run the Project Commands from AGENTS.md
   triforce ci <pr>                  wait for the pull request's CI checks; non-zero exit if any fail
@@ -16,7 +18,8 @@
                                     create labels and write triforce.json
   triforce upgrade [--from OWNER/REPO] [--ref REF]
                                     Owner only: open a pull request that brings the template's shared
-                                    files into this project (template from triforce.json by default)
+                                    files into this project (template from triforce.json by default);
+                                    rerunning resumes an upgrade that failed before its PR opened
 
 Needs git and an authenticated gh (board commands need the `project` scope).
 Set TRIFORCE_GH to use another gh executable.
@@ -318,36 +321,83 @@ def cmd_start(issue: str) -> int:
     return 0
 
 
-def remove_merged_worktrees(main: Path, keep: str) -> None:
-    """Remove feature worktrees whose pull request merged, when nothing local would be lost."""
+def merged_worktrees(main: Path, keep: str | None = None) -> list[tuple[str, Path, str | None, list[str]]]:
+    """Feature worktrees whose pull request merged: (branch, path, reason to keep or None, ignored files)."""
     candidates = {b: p for b, p in worktrees(main).items()
                   if b.startswith("feat/") and b != keep and p != main}
     if not candidates:
-        return
-    here = Path.cwd().resolve()
+        return []
     listing = gh("pr", "list", "--state", "merged", "--limit", "200",
                  "--json", "headRefName,headRefOid", check=False)
     try:
         merged = {pr["headRefName"]: pr["headRefOid"] for pr in json.loads(listing.stdout)}
     except (json.JSONDecodeError, KeyError, TypeError):
         print("Warning: could not list merged pull requests; leaving old worktrees.", file=sys.stderr)
-        return
+        return []
+    here = Path.cwd().resolve()
+    found = []
     for branch, path in sorted(candidates.items()):
         if branch not in merged:
             continue
         head = git("rev-parse", "HEAD", cwd=path, check=False).stdout.strip()
-        dirty = git("status", "--porcelain", cwd=path, check=False).stdout.strip()
-        inside = here == path.resolve() or path.resolve() in here.parents
-        if head != merged[branch] or dirty or inside:
-            why = "you are inside it" if inside else "it has local changes or commits"
-            print(f"Kept {path}: {branch} merged, but {why}.", file=sys.stderr)
-            continue
-        removed = git("worktree", "remove", str(path), cwd=main, check=False)
-        if removed.returncode != 0:
-            print(f"Warning: could not remove {path}: {removed.stderr.strip()}", file=sys.stderr)
-            continue
-        git("branch", "-D", branch, cwd=main, check=False)
-        print(f"Removed merged worktree {path} ({branch}).")
+        status = git("status", "--porcelain", "--ignored", cwd=path, check=False).stdout.splitlines()
+        ignored = [line[3:] for line in status if line.startswith("!! ")]
+        dirty = [line for line in status if not line.startswith("!! ")]
+        if here == path.resolve() or path.resolve() in here.parents:
+            reason = "you are inside it"
+        elif head != merged[branch] or dirty:
+            reason = "it has local changes or commits"
+        else:
+            reason = None
+        found.append((branch, path, reason, ignored))
+    return found
+
+
+def remove_worktree(main: Path, branch: str, path: Path, force: bool) -> None:
+    removed = git("worktree", "remove", *(["--force"] if force else []), str(path), cwd=main, check=False)
+    if removed.returncode != 0:
+        print(f"Warning: could not remove {path}: {removed.stderr.strip()}", file=sys.stderr)
+        return
+    git("branch", "-D", branch, cwd=main, check=False)
+    print(f"Removed merged worktree {path} ({branch}).")
+
+
+def summarise(names: list[str], limit: int = 3) -> str:
+    return ", ".join(names[:limit]) + (f" and {len(names) - limit} more" if len(names) > limit else "")
+
+
+def remove_merged_worktrees(main: Path, keep: str) -> None:
+    """Remove merged feature worktrees that hold nothing Git does not have: no local changes or
+    commits, and no ignored files (git worktree remove would delete those without asking)."""
+    for branch, path, reason, ignored in merged_worktrees(main, keep):
+        if reason:
+            print(f"Kept {path}: {branch} merged, but {reason}.", file=sys.stderr)
+        elif ignored:
+            print(f"Kept {path}: {branch} merged, but it holds ignored files ({summarise(ignored)}). "
+                  "The Owner can review and remove it with `scripts/triforce clean`.", file=sys.stderr)
+        else:
+            remove_worktree(main, branch, path, force=False)
+
+
+def cmd_clean(yes: bool) -> int:
+    main = main_root()
+    git("fetch", "--quiet", "--prune", "origin", cwd=main)
+    found = merged_worktrees(main)
+    removable = [entry for entry in found if entry[2] is None]
+    for branch, path, reason, _ in found:
+        if reason:
+            print(f"Keeping {path}: {branch} merged, but {reason}.")
+    if not removable:
+        print("No merged worktrees to remove.")
+        return 0
+    for branch, path, _, ignored in removable:
+        detail = f"; ignored files that go with it: {', '.join(ignored)}" if ignored else ""
+        print(f"{path} ({branch}) merged{detail}")
+        if yes:
+            remove_worktree(main, branch, path, force=bool(ignored))
+    if not yes:
+        print("Nothing removed. Run `scripts/triforce clean --yes` to remove these worktrees and their ignored files.")
+    return 0
 
 
 def board_status(issue: str) -> str | None:
@@ -559,12 +609,27 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
            *(["--branch", ref] if ref else []))
         sha = git("rev-parse", "--short", "HEAD", cwd=clone).stdout.strip()
         branch = f"triforce/upgrade-{sha}"
-        if git("rev-parse", "--verify", "-q", f"refs/heads/{branch}", cwd=main, check=False).returncode == 0 \
-                or git("rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}", cwd=main,
-                       check=False).returncode == 0:
-            raise Fail(f"branch {branch} already exists: merge or close that upgrade first.")
-        path = main.parent / f"{main.name}.worktrees" / branch
-        git("worktree", "add", "--quiet", "--no-track", "-b", branch, str(path), base, cwd=main)
+        open_pr = gh_json("pr", "list", "--head", branch, "--state", "open", "--json", "number,url")
+        if open_pr:
+            print(f"An upgrade to {source}@{sha} is already open: {open_pr[0]['url']}. "
+                  "Merge or close it before running upgrade again.")
+            return 0
+        # No open pull request: anything left on the branch is a partial earlier run, which this run
+        # regenerates from the default branch.
+        has_local = git("rev-parse", "--verify", "-q", f"refs/heads/{branch}", cwd=main, check=False).returncode == 0
+        has_remote = git("rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}", cwd=main,
+                         check=False).returncode == 0
+        path = worktrees(main).get(branch)
+        if path is None:
+            path = main.parent / f"{main.name}.worktrees" / branch
+            if has_local:
+                git("worktree", "add", "--quiet", str(path), branch, cwd=main)
+            else:
+                git("worktree", "add", "--quiet", "--no-track", "-b", branch, str(path), base, cwd=main)
+        if has_local or has_remote:
+            git("reset", "--quiet", "--hard", base, cwd=path)
+            git("clean", "-q", "-fd", cwd=path)
+            print(f"Resuming an unfinished upgrade on {branch}.")
 
         for name in template_files(clone):
             copy_file(clone / name, path / name)
@@ -591,13 +656,15 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
         if not changed:
             git("worktree", "remove", "--force", str(path), cwd=main)
             git("branch", "-D", branch, cwd=main)
+            if has_remote:
+                git("push", "--quiet", "origin", "--delete", branch, cwd=main, check=False)
             print(f"Up to date with {source}@{sha}.")
             for name in differs:
                 print(f"Note: {name} differs from the template's; compare it by hand: "
                       f"https://github.com/{source}/blob/{sha}/{name}")
             return 0
         git("commit", "--quiet", "-m", f"Upgrade Triforce files from {source}@{sha}", cwd=path)
-        git("push", "--quiet", "-u", "origin", branch, cwd=path)
+        git("push", "--quiet", "--force-with-lease", "-u", "origin", branch, cwd=path)
 
     lines = [f"Brings the Triforce template's shared files up to {source}@{sha}.", "",
              "Changed:", *[f"- `{name}`" for name in changed], "",
@@ -630,6 +697,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--body-file", required=True)
     p.add_argument("--comments")
     p = sub.add_parser("setup-board"); p.add_argument("--title", default=DEFAULT_BOARD_TITLE)
+    p = sub.add_parser("clean"); p.add_argument("--yes", action="store_true")
     p = sub.add_parser("upgrade"); p.add_argument("--from", dest="source"); p.add_argument("--ref")
     args = parser.parse_args(argv)
     try:
@@ -645,6 +713,8 @@ def main(argv: list[str]) -> int:
             return cmd_ci(args.pr)
         if args.command == "review":
             return cmd_review(args.pr, args.verdict, args.sha, args.body_file, args.comments)
+        if args.command == "clean":
+            return cmd_clean(args.yes)
         if args.command == "upgrade":
             return cmd_upgrade(args.source, args.ref)
         return cmd_setup_board(args.title)

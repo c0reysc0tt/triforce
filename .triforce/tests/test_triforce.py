@@ -303,6 +303,36 @@ class Cleanup(TriforceTestCase):
         self.assertOk(self.run_tri("start", "8"))
         self.assertTrue(self.old.exists())
 
+    def test_keeps_worktree_with_ignored_files(self) -> None:
+        (self.repo / ".git" / "info" / "exclude").write_text(".env\n")
+        (self.old / ".env").write_text("secret\n")
+        result = self.run_tri("start", "8")
+        self.assertOk(result)
+        self.assertIn("holds ignored files (.env)", result.stderr)
+        self.assertIn("triforce clean", result.stderr)
+        self.assertTrue((self.old / ".env").exists())
+
+    def test_clean_lists_then_removes_with_yes(self) -> None:
+        (self.repo / ".git" / "info" / "exclude").write_text(".env\n")
+        (self.old / ".env").write_text("secret\n")
+        result = self.run_tri("clean")
+        self.assertOk(result)
+        self.assertIn("ignored files that go with it: .env", result.stdout)
+        self.assertIn("Nothing removed", result.stdout)
+        self.assertTrue(self.old.exists())
+        result = self.run_tri("clean", "--yes")
+        self.assertOk(result)
+        self.assertIn("Removed merged worktree", result.stdout)
+        self.assertFalse(self.old.exists())
+
+    def test_clean_keeps_local_commits(self) -> None:
+        (self.old / "more.txt").write_text("more\n")
+        commit_all(self.old, "after merge")
+        result = self.run_tri("clean", "--yes")
+        self.assertOk(result)
+        self.assertIn("local changes or commits", result.stdout)
+        self.assertTrue(self.old.exists())
+
     def test_keeps_unmerged_worktree(self) -> None:
         self.state["merged_prs"] = []
         self.assertOk(self.run_tri("start", "8"))
@@ -394,11 +424,49 @@ class Upgrade(TriforceTestCase):
         self.assertEqual(create[create.index("--base") + 1], "main")
         self.assertEqual(git(self.repo, "rev-parse", "--abbrev-ref", "HEAD"), "main")
 
-    def test_second_run_refuses_existing_branch(self) -> None:
+    def pr_creates(self) -> list[list[str]]:
+        return [c["args"] for c in self.calls() if c["args"][:2] == ["pr", "create"]]
+
+    def test_open_upgrade_is_reported(self) -> None:
         self.assertOk(self.run_tri("upgrade"))
+        self.state["open_prs"] = [{"headRefName": f"triforce/upgrade-{self.sha}", "number": 99,
+                                   "url": "https://github.com/owner/app/pull/99"}]
         result = self.run_tri("upgrade")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("already exists", result.stderr)
+        self.assertOk(result)
+        self.assertIn("already open: https://github.com/owner/app/pull/99", result.stdout)
+        self.assertEqual(len(self.pr_creates()), 1)
+
+    def test_resumes_after_failed_pull_request(self) -> None:
+        self.state["pr_create_fails"] = True
+        failed = self.run_tri("upgrade")
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("network error", failed.stderr)
+        self.state["pr_create_fails"] = False
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertIn("Resuming", result.stdout)
+        self.assertIn("pull/99", result.stdout)
+        self.assertEqual(self.branch_file("scripts/triforce"), "new script")
+        self.assertEqual(git(self.repo, "rev-list", "--count", f"origin/main..origin/triforce/upgrade-{self.sha}"), "1")
+
+    def test_resumes_after_failed_push(self) -> None:
+        git(self.repo, "remote", "set-url", "--push", "origin", str(self.tmp / "missing.git"))
+        self.assertEqual(self.run_tri("upgrade").returncode, 1)
+        git(self.repo, "remote", "set-url", "--push", "origin", str(self.origin))
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertIn("Resuming", result.stdout)
+        self.assertEqual(self.branch_file("scripts/triforce"), "new script")
+
+    def test_resumed_branch_is_rebuilt_on_current_main(self) -> None:
+        self.state["pr_create_fails"] = True
+        self.run_tri("upgrade")
+        (self.repo / "later.txt").write_text("later\n")
+        commit_all(self.repo, "later main change")
+        git(self.repo, "push", "-q")
+        self.state["pr_create_fails"] = False
+        self.assertOk(self.run_tri("upgrade"))
+        self.assertEqual(self.branch_file("later.txt"), "later")
 
     def test_up_to_date(self) -> None:
         for name in ("scripts/triforce", ".codex/agents/reviewer.toml", ".agents/skills/spec-workflow/SKILL.md"):

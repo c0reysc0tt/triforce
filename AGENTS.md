@@ -40,7 +40,7 @@ Every handoff is an issue number, a PR number, a board status, a label or a comm
 | Open | Worker | Push, open a PR that closes the issue and checks off its criteria, `scripts/triforce status <n> "In Review"`, then `scripts/triforce ci <pr>` |
 | Review | Reviewer | `scripts/triforce review <pr> --verdict approve\|changes --sha <head> --body-file …` |
 | Revise | Worker, on request | `scripts/triforce start <n>` for the worktree (the issue stays In Review; spec fixes on the default branch are merged in), read the PR's review comments, fix or reply, push, wait for CI |
-| Merge | Owner | Merges when the PR has `review-approved` and green CI; the board moves the issue to Done, and the next `start` removes the merged worktree |
+| Merge | Owner | Merges when the PR has `review-approved` and green CI; the board moves the issue to Done, and the next `start` removes the merged worktree unless it holds local changes, commits or ignored files (`scripts/triforce clean`, run by the Owner, handles those) |
 | Upgrade | Owner | `scripts/triforce upgrade` opens a PR with the template's latest shared files; reviewed and merged like any other |
 
 Collaboration rules:

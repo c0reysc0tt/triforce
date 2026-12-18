@@ -43,7 +43,7 @@ Everything an agent needs is on GitHub, so each step starts from a short instruc
 3. **Build.** Tell the Worker "next issue" (or "work on #12"). It takes the oldest Ready issue whose blockers are closed, moves it to In Progress, and works in its own worktree at `../<repo>.worktrees/feat/<issue>-<slug>`. It runs the fast checks before each commit, then opens a pull request that closes the issue and says how each criterion is met. The issue moves to In Review. The Worker waits for CI and fixes failures; after two failed attempts it comments on the pull request and stops.
 4. **Review.** Tell the Reviewer "review PR 34". It checks the issue's criteria and scope, the whole spec, and general code quality, then posts one review with inline comments and a final `Verdict: APPROVE` or `Verdict: CHANGES REQUESTED` naming the commit it reviewed. It also sets `review-approved` or `review-changes`.
 5. **Revise.** Resolve comments yourself, or tell the Worker "address the review on PR 34". The issue stays In Review while it is revised. If a finding needs a spec change, you and the Planner make it on the default branch, and `start` merges it into the feature branch. Any new commit removes `review-approved`, so ask the Reviewer to review again.
-6. **Merge.** You merge when the pull request is `review-approved` with green CI. The issue closes and moves to Done. The next `start` removes the merged branch's worktree if it has nothing unpushed.
+6. **Merge.** You merge when the pull request is `review-approved` with green CI. The issue closes and moves to Done. The next `start` removes the merged branch's worktree if it holds nothing Git lacks: no local changes or commits and no ignored files. Run `scripts/triforce clean` to see merged worktrees that hold ignored files (such as `.env` or `node_modules`), and `clean --yes` to remove them.
 
 You can step in anywhere: write a spec, take an issue (drag it to In Progress so the Worker leaves it alone), push commits to a branch, or review a pull request yourself. Agents work from the branch and board as they find them. Two rules keep this smooth: one writer per worktree at a time, and when you change what an issue must do, change the spec too.
 
@@ -56,17 +56,18 @@ CI (`.github/workflows/ci.yml`) runs the Project Commands from `AGENTS.md` on ev
 | Command | Does |
 | --- | --- |
 | `next` | Prints the next Ready issue that can start |
-| `start <n>` | Claims issue `n`: worktree, rebase onto pushed commits, merge the default branch, In Progress (an issue In Review stays there); removes merged worktrees |
+| `start <n>` | Claims issue `n`: worktree, rebase onto pushed commits, merge the default branch, In Progress (an issue In Review stays there); removes merged worktrees without ignored files |
 | `status <n> <status>` | Sets the board status (Ready, In Progress, In Review, Done) |
 | `check fast\|full\|setup` | Runs a set of Project Commands |
 | `ci <pr>` | Waits for a pull request's CI checks |
 | `review <pr> …` | Posts the Reviewer's review and verdict label |
 | `setup-board` | Finds or creates the board, links the repository, creates labels |
+| `clean [--yes]` | Lists merged worktrees and their ignored files; `--yes` removes them (you run it, not the agents) |
 | `upgrade` | Opens a pull request bringing in the template's latest shared files (you run it, not the agents) |
 
 ### Template updates
 
-`init-project` records the template in `triforce.json`. Run `python3 scripts/triforce upgrade` to open a pull request on a `triforce/upgrade-<sha>` branch with the template's current scripts, role profiles, skill, hooks, gate, review-label workflow and this guide. `AGENTS.md` takes the template's text but keeps your Tool Bindings and Project Commands tables. `.github/workflows/ci.yml` is never overwritten; the pull request links the template's version when it differs. Files the template stopped shipping are left in place. Have the Reviewer check the pull request for project-specific edits it would lose, then merge it.
+`init-project` records the template in `triforce.json`. Run `python3 scripts/triforce upgrade` to open a pull request on a `triforce/upgrade-<sha>` branch with the template's current scripts, role profiles, skill, hooks, gate, review-label workflow and this guide. `AGENTS.md` takes the template's text but keeps your Tool Bindings and Project Commands tables. `.github/workflows/ci.yml` is never overwritten; the pull request links the template's version when it differs. Files the template stopped shipping are left in place. Have the Reviewer check the pull request for project-specific edits it would lose, then merge it. If `upgrade` fails before its pull request opens, run it again: it rebuilds the branch from the default branch and carries on. While an upgrade pull request is open, it reports that pull request instead.
 
 A project created before `upgrade` existed can run the template's copy once: `python3 <template checkout>/scripts/triforce upgrade --from <owner>/<template repo>` from the project folder. The upgrade records the template in `triforce.json`, so later runs need no `--from`.
 

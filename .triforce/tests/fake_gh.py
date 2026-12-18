@@ -61,8 +61,13 @@ if head == ["api", "graphql"]:
 if args and args[0] == "api":
     out({})
 if head == ["pr", "list"]:
+    if "--head" in args:
+        branch = args[args.index("--head") + 1]
+        out([pr for pr in state.get("open_prs", []) if pr.get("headRefName") == branch])
     out(state.get("merged_prs", []))
 if head == ["pr", "create"]:
+    if state.get("pr_create_fails"):
+        fail("pull request create failed: network error")
     print(f"https://github.com/{repo}/pull/99")
     sys.exit(0)
 if head == ["repo", "clone"]:
