@@ -421,6 +421,8 @@ class Upgrade(TriforceTestCase):
 
     def test_from_overrides_config(self) -> None:
         (self.repo / "triforce.json").write_text('{"board": null}')
+        commit_all(self.repo, "no template")
+        git(self.repo, "push", "-q")
         self.assertIn("--from", self.run_tri("upgrade").stderr)
         self.assertOk(self.run_tri("upgrade", "--from", "owner/template"))
         self.assertEqual(json.loads(self.branch_file("triforce.json"))["template"], "owner/template")
