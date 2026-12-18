@@ -458,6 +458,56 @@ class Upgrade(TriforceTestCase):
         self.assertIn("Resuming", result.stdout)
         self.assertEqual(self.branch_file("scripts/triforce"), "new script")
 
+    def failed_upgrade(self) -> Path:
+        self.state["pr_create_fails"] = True
+        self.assertEqual(self.run_tri("upgrade").returncode, 1)
+        self.state["pr_create_fails"] = False
+        self.log.unlink()
+        return self.tmp / "app.worktrees" / "triforce" / f"upgrade-{self.sha}"
+
+    def test_resume_keeps_untracked_file(self) -> None:
+        path = self.failed_upgrade()
+        (path / "notes.txt").write_text("mine\n")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("uncommitted or untracked files", result.stderr)
+        self.assertEqual((path / "notes.txt").read_text(), "mine\n")
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_resume_keeps_owner_commits(self) -> None:
+        path = self.failed_upgrade()
+        (path / "scripts" / "triforce").write_text("owner tweak\n")
+        commit_all(path, "Keep my tweak")
+        git(path, "push", "-q")
+        before = git(self.repo, "rev-parse", f"origin/triforce/upgrade-{self.sha}")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("commits upgrade did not make (Keep my tweak)", result.stderr)
+        self.assertEqual((path / "scripts" / "triforce").read_text(), "owner tweak\n")
+        self.assertEqual(git(self.repo, "rev-parse", f"origin/triforce/upgrade-{self.sha}"), before)
+
+    def test_resume_stops_when_remote_diverged(self) -> None:
+        path = self.failed_upgrade()
+        other = self.tmp / "other"
+        git(self.tmp, "clone", "-q", "--branch", f"triforce/upgrade-{self.sha}", str(self.origin), str(other))
+        (other / "remote.txt").write_text("x\n")
+        commit_all(other, "remote work")
+        git(other, "push", "-q")
+        (path / "local.txt").write_text("y\n")
+        commit_all(path, f"Upgrade Triforce files from local")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("diverged", result.stderr)
+
+    def test_resume_takes_remote_branch_without_local_copy(self) -> None:
+        path = self.failed_upgrade()
+        git(self.repo, "worktree", "remove", "--force", str(path))
+        git(self.repo, "branch", "-D", f"triforce/upgrade-{self.sha}")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertIn("Resuming", result.stdout)
+        self.assertEqual(len(self.pr_creates()), 1)
+
     def test_resumed_branch_is_rebuilt_on_current_main(self) -> None:
         self.state["pr_create_fails"] = True
         self.run_tri("upgrade")

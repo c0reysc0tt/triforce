@@ -19,7 +19,8 @@
   triforce upgrade [--from OWNER/REPO] [--ref REF]
                                     Owner only: open a pull request that brings the template's shared
                                     files into this project (template from triforce.json by default);
-                                    rerunning resumes an upgrade that failed before its PR opened
+                                    rerunning continues an upgrade that failed before its PR opened,
+                                    and stops rather than discard anything on its branch
 
 Needs git and an authenticated gh (board commands need the `project` scope).
 Set TRIFORCE_GH to use another gh executable.
@@ -594,6 +595,31 @@ def copy_file(source: Path, target: Path) -> None:
         shutil.copy2(source, target)
 
 
+UPGRADE_SUBJECT = "Upgrade Triforce files from"
+
+
+def check_resumable(path: Path, branch: str, base: str, has_remote: bool) -> None:
+    """Bring a leftover upgrade branch up to date without discarding anything, or fail."""
+    leftover = git("status", "--porcelain", cwd=path).stdout.strip()
+    if leftover:
+        raise Fail(f"{path} has uncommitted or untracked files ({summarise(leftover.splitlines())}). "
+                   "Commit, move or remove them, then run upgrade again.")
+    if has_remote:
+        remote = f"origin/{branch}"
+        if git("merge", "--quiet", "--ff-only", remote, cwd=path, check=False).returncode != 0:
+            raise Fail(f"{branch} and {remote} have diverged. Reconcile them by hand, then run upgrade again.")
+    subjects = git("log", "--no-merges", "--format=%s", f"{base}..HEAD", cwd=path).stdout.splitlines()
+    foreign = [s for s in subjects if not s.startswith(UPGRADE_SUBJECT)]
+    if foreign:
+        raise Fail(f"{branch} holds commits upgrade did not make ({summarise(foreign)}). Open its pull "
+                   f"request yourself (gh pr create --head {branch}), or delete the branch to start over.")
+    if int(git("rev-list", "--count", f"HEAD..{base}", cwd=path).stdout.strip() or 0):
+        merge = git("merge", "--quiet", "--no-edit", base, cwd=path, check=False)
+        if merge.returncode != 0:
+            git("merge", "--abort", cwd=path, check=False)
+            raise Fail(f"could not merge {base} into {branch}: {(merge.stderr or merge.stdout).strip()}")
+
+
 def cmd_upgrade(source: str | None, ref: str | None) -> int:
     main = main_root()
     if (main / TEMPLATE_MARKER).exists():
@@ -614,8 +640,8 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
             print(f"An upgrade to {source}@{sha} is already open: {open_pr[0]['url']}. "
                   "Merge or close it before running upgrade again.")
             return 0
-        # No open pull request: anything left on the branch is a partial earlier run, which this run
-        # regenerates from the default branch.
+        # No open pull request. A branch left by an earlier run is continued, never discarded: upgrade
+        # goes on only when everything on it is upgrade's own work, and stops otherwise.
         has_local = git("rev-parse", "--verify", "-q", f"refs/heads/{branch}", cwd=main, check=False).returncode == 0
         has_remote = git("rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}", cwd=main,
                          check=False).returncode == 0
@@ -624,12 +650,14 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
             path = main.parent / f"{main.name}.worktrees" / branch
             if has_local:
                 git("worktree", "add", "--quiet", str(path), branch, cwd=main)
+            elif has_remote:
+                git("worktree", "add", "--quiet", "--track", "-b", branch, str(path), f"origin/{branch}", cwd=main)
             else:
                 git("worktree", "add", "--quiet", "--no-track", "-b", branch, str(path), base, cwd=main)
-        if has_local or has_remote:
-            git("reset", "--quiet", "--hard", base, cwd=path)
-            git("clean", "-q", "-fd", cwd=path)
-            print(f"Resuming an unfinished upgrade on {branch}.")
+        resuming = has_local or has_remote
+        if resuming:
+            check_resumable(path, branch, base, has_remote)
+            print(f"Resuming the unfinished upgrade on {branch}.")
 
         for name in template_files(clone):
             copy_file(clone / name, path / name)
@@ -652,19 +680,21 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
                                                     or (clone / name).read_bytes() != (path / name).read_bytes())]
 
         git("add", "-A", cwd=path)
-        changed = git("diff", "--cached", "--name-only", cwd=path).stdout.split()
+        if git("diff", "--cached", "--quiet", cwd=path, check=False).returncode != 0:
+            git("commit", "--quiet", "-m", f"{UPGRADE_SUBJECT} {source}@{sha}", cwd=path)
+        changed = git("diff", "--name-only", base, "HEAD", cwd=path).stdout.split()
         if not changed:
-            git("worktree", "remove", "--force", str(path), cwd=main)
+            # The branch matches the default branch, so removing the local copy loses nothing.
+            git("worktree", "remove", str(path), cwd=main)
             git("branch", "-D", branch, cwd=main)
-            if has_remote:
-                git("push", "--quiet", "origin", "--delete", branch, cwd=main, check=False)
             print(f"Up to date with {source}@{sha}.")
+            if has_remote:
+                print(f"Branch {branch} is still on origin; delete it there when you no longer need it.")
             for name in differs:
                 print(f"Note: {name} differs from the template's; compare it by hand: "
                       f"https://github.com/{source}/blob/{sha}/{name}")
             return 0
-        git("commit", "--quiet", "-m", f"Upgrade Triforce files from {source}@{sha}", cwd=path)
-        git("push", "--quiet", "--force-with-lease", "-u", "origin", branch, cwd=path)
+        git("push", "--quiet", "-u", "origin", branch, cwd=path)
 
     lines = [f"Brings the Triforce template's shared files up to {source}@{sha}.", "",
              "Changed:", *[f"- `{name}`" for name in changed], "",
