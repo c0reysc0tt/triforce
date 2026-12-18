@@ -295,7 +295,11 @@ def cmd_start(issue: str) -> int:
                        f"{(rebase.stderr or rebase.stdout).strip()} Commit or stash local changes, "
                        "or resolve it by hand.")
     behind = int(git("rev-list", "--count", f"HEAD..{base}", cwd=path).stdout.strip() or 0)
-    if behind:
+    uncommitted = git("status", "--porcelain", "--untracked-files=no", cwd=path).stdout.strip()
+    if behind and uncommitted:
+        print(f"Not merging {behind} new commit(s) from {base}: {path} has uncommitted changes. "
+              "Commit them and run start again to pick up spec fixes.", file=sys.stderr)
+    elif behind:
         merge = git("merge", "--quiet", "--no-edit", base, cwd=path, check=False)
         if merge.returncode != 0:
             git("merge", "--abort", cwd=path, check=False)
@@ -322,6 +326,12 @@ def cmd_start(issue: str) -> int:
     return 0
 
 
+def ignored_files(path: Path, *pathspec: str) -> list[str]:
+    """Ignored files in a worktree: git worktree remove and rmtree delete them without asking."""
+    status = git("status", "--porcelain", "--ignored", "--", *pathspec, cwd=path, check=False).stdout
+    return [line[3:] for line in status.splitlines() if line.startswith("!! ")]
+
+
 def merged_worktrees(main: Path, keep: str | None = None) -> list[tuple[str, Path, str | None, list[str]]]:
     """Feature worktrees whose pull request merged: (branch, path, reason to keep or None, ignored files)."""
     candidates = {b: p for b, p in worktrees(main).items()
@@ -341,9 +351,8 @@ def merged_worktrees(main: Path, keep: str | None = None) -> list[tuple[str, Pat
         if branch not in merged:
             continue
         head = git("rev-parse", "HEAD", cwd=path, check=False).stdout.strip()
-        status = git("status", "--porcelain", "--ignored", cwd=path, check=False).stdout.splitlines()
-        ignored = [line[3:] for line in status if line.startswith("!! ")]
-        dirty = [line for line in status if not line.startswith("!! ")]
+        ignored = ignored_files(path)
+        dirty = git("status", "--porcelain", cwd=path, check=False).stdout.strip()
         if here == path.resolve() or path.resolve() in here.parents:
             reason = "you are inside it"
         elif head != merged[branch] or dirty:
@@ -582,10 +591,14 @@ def template_files(clone: Path) -> list[str]:
                   if any(f == entry or (entry.endswith("/") and f.startswith(entry)) for entry in UPGRADE_FILES))
 
 
-def copy_file(source: Path, target: Path) -> None:
+def copy_file(source: Path, target: Path, root: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.is_symlink() or (target.exists() and source.is_symlink()):
         if target.is_dir() and not target.is_symlink():
+            ignored = ignored_files(root, str(target.relative_to(root)))
+            if ignored:
+                raise Fail(f"the template replaces folder {target.relative_to(root)} with a link, but it "
+                           f"holds ignored files ({summarise(ignored)}). Move them, then run upgrade again.")
             shutil.rmtree(target)
         else:
             target.unlink()
@@ -660,7 +673,7 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
             print(f"Resuming the unfinished upgrade on {branch}.")
 
         for name in template_files(clone):
-            copy_file(clone / name, path / name)
+            copy_file(clone / name, path / name, path)
         agents_template, agents_project = clone / "AGENTS.md", path / "AGENTS.md"
         if agents_template.is_file():
             merged = agents_template.read_text(encoding="utf-8")
@@ -684,10 +697,15 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
             git("commit", "--quiet", "-m", f"{UPGRADE_SUBJECT} {source}@{sha}", cwd=path)
         changed = git("diff", "--name-only", base, "HEAD", cwd=path).stdout.split()
         if not changed:
-            # The branch matches the default branch, so removing the local copy loses nothing.
-            git("worktree", "remove", str(path), cwd=main)
-            git("branch", "-D", branch, cwd=main)
             print(f"Up to date with {source}@{sha}.")
+            ignored = ignored_files(path)
+            if ignored:
+                print(f"Kept {path}: it holds ignored files ({summarise(ignored)}). Remove it when you "
+                      f"no longer need them: git worktree remove --force {path}")
+            else:
+                # Tracked content matches the default branch and nothing else is there: nothing is lost.
+                git("worktree", "remove", str(path), cwd=main)
+                git("branch", "-D", branch, cwd=main)
             if has_remote:
                 print(f"Branch {branch} is still on origin; delete it there when you no longer need it.")
             for name in differs:

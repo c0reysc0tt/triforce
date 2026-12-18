@@ -40,6 +40,13 @@ GIT_IDENTITY = {"GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.com
                 "GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.com"}
 
 
+def load_triforce():
+    loader = importlib.machinery.SourceFileLoader("triforce_script", str(TRIFORCE))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
 def commit_all(path: Path, message: str) -> None:
     git(path, "add", "-A")
     git(path, "commit", "-q", "-m", message)
@@ -259,6 +266,18 @@ class Start(TriforceTestCase):
     def test_up_to_date_branch_is_not_merged(self) -> None:
         self.assertOk(self.run_tri("start", "7"))
         self.assertNotIn("Merged", self.run_tri("start", "7").stdout)
+
+    def test_no_merge_over_uncommitted_changes(self) -> None:
+        self.assertOk(self.run_tri("start", "7"))
+        (self.worktree() / "AGENTS.md").write_text("work in progress\n")
+        (self.repo / "specs" / "widget" / "design.md").write_text("# design, fixed\n")
+        commit_all(self.repo, "fix design")
+        git(self.repo, "push", "-q")
+        result = self.run_tri("start", "7")
+        self.assertOk(result)
+        self.assertIn("Not merging 1 new commit(s)", result.stderr)
+        self.assertEqual((self.worktree() / "AGENTS.md").read_text(), "work in progress\n")
+        self.assertEqual((self.worktree() / "specs" / "widget" / "design.md").read_text(), "# design.md\n")
 
     def test_merge_conflict_is_aborted(self) -> None:
         self.assertOk(self.run_tri("start", "7"))
@@ -508,6 +527,48 @@ class Upgrade(TriforceTestCase):
         self.assertIn("Resuming", result.stdout)
         self.assertEqual(len(self.pr_creates()), 1)
 
+    def merge_upgrade_into_main(self) -> None:
+        git(self.repo, "merge", "-q", "--ff-only", f"origin/triforce/upgrade-{self.sha}")
+        git(self.repo, "push", "-q")
+
+    def test_up_to_date_retry_keeps_ignored_files(self) -> None:
+        path = self.failed_upgrade()
+        (self.repo / ".git" / "info" / "exclude").write_text("notes.txt\n")
+        (path / "notes.txt").write_text("mine\n")
+        self.merge_upgrade_into_main()
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertIn("Up to date", result.stdout)
+        self.assertIn("holds ignored files (notes.txt)", result.stdout)
+        self.assertEqual((path / "notes.txt").read_text(), "mine\n")
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_up_to_date_retry_removes_only_local_copy(self) -> None:
+        path = self.failed_upgrade()
+        self.merge_upgrade_into_main()
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertIn("still on origin", result.stdout)
+        self.assertFalse(path.exists())
+        self.assertNotEqual(git(self.repo, "ls-remote", "origin", f"triforce/upgrade-{self.sha}"), "")
+
+    def test_folder_with_ignored_files_is_not_replaced(self) -> None:
+        tri = load_triforce()
+        root = self.tmp / "wt"
+        folder = root / ".claude" / "skills" / "spec-workflow"
+        folder.mkdir(parents=True)
+        git(root, "init", "-q")
+        (folder / "SKILL.md").write_text("tracked\n")
+        commit_all(root, "folder")
+        (root / ".git" / "info" / "exclude").write_text("local.md\n")
+        (folder / "local.md").write_text("mine\n")
+        link = self.tmp / "link"
+        os.symlink("../../.agents/skills/spec-workflow", link)
+        with self.assertRaises(tri.Fail) as caught:
+            tri.copy_file(link, folder, root)
+        self.assertIn("holds ignored files", str(caught.exception))
+        self.assertEqual((folder / "local.md").read_text(), "mine\n")
+
     def test_resumed_branch_is_rebuilt_on_current_main(self) -> None:
         self.state["pr_create_fails"] = True
         self.run_tri("upgrade")
@@ -525,9 +586,7 @@ class Upgrade(TriforceTestCase):
         (self.repo / ".claude" / "skills").mkdir(parents=True)
         os.symlink("../../.agents/skills/spec-workflow", self.repo / ".claude" / "skills" / "spec-workflow")
         agents = (self.repo / "AGENTS.md").read_text()
-        loader = importlib.machinery.SourceFileLoader("triforce_script", str(TRIFORCE))
-        tri = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-        loader.exec_module(tri)
+        tri = load_triforce()
         (self.repo / "AGENTS.md").write_text(tri.merge_agents(TEMPLATE_AGENTS, agents))
         commit_all(self.repo, "already upgraded")
         git(self.repo, "push", "-q")
