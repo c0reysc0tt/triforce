@@ -423,6 +423,7 @@ class Upgrade(TriforceTestCase):
         (self.repo / "triforce.json").write_text('{"board": null}')
         self.assertIn("--from", self.run_tri("upgrade").stderr)
         self.assertOk(self.run_tri("upgrade", "--from", "owner/template"))
+        self.assertEqual(json.loads(self.branch_file("triforce.json"))["template"], "owner/template")
 
     def test_refuses_in_template(self) -> None:
         (self.repo / ".triforce").mkdir()

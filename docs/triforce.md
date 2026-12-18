@@ -68,6 +68,6 @@ CI (`.github/workflows/ci.yml`) runs the Project Commands from `AGENTS.md` on ev
 
 `init-project` records the template in `triforce.json`. Run `python3 scripts/triforce upgrade` to open a pull request on a `triforce/upgrade-<sha>` branch with the template's current scripts, role profiles, skill, hooks, gate, review-label workflow and this guide. `AGENTS.md` takes the template's text but keeps your Tool Bindings and Project Commands tables. `.github/workflows/ci.yml` is never overwritten; the pull request links the template's version when it differs. Files the template stopped shipping are left in place. Have the Reviewer check the pull request for project-specific edits it would lose, then merge it.
 
-A project created before `upgrade` existed can run the template's copy once: `python3 <template checkout>/scripts/triforce upgrade --from <owner>/<template repo>` from the project folder.
+A project created before `upgrade` existed can run the template's copy once: `python3 <template checkout>/scripts/triforce upgrade --from <owner>/<template repo>` from the project folder. The upgrade records the template in `triforce.json`, so later runs need no `--from`.
 
 The spec gate keeps code changes on feature branches with complete specs. See [AGENTS.md](../AGENTS.md) for the rules every agent follows and [README.md](README.md) in this folder for agent-maintained project context.
