@@ -322,6 +322,8 @@ class Cleanup(TriforceTestCase):
         self.assertIn("Removed merged worktree", result.stdout)
         self.assertFalse(self.old.exists())
         self.assertEqual(git(self.repo, "branch", "--list", "feat/7-widget"), "")
+        self.assertFalse(self.old.parent.exists())
+        self.assertTrue((self.tmp / "app.worktrees").exists())
 
     def test_keeps_worktree_with_local_changes(self) -> None:
         (self.old / "notes.txt").write_text("unsaved\n")

@@ -373,6 +373,12 @@ def remove_worktree(main: Path, branch: str, path: Path, force: bool) -> None:
         return
     git("branch", "-D", branch, cwd=main, check=False)
     print(f"Removed merged worktree {path} ({branch}).")
+    # Tidy the folders a branch name like feat/12-x left behind, if they are now empty.
+    holder = main.parent / f"{main.name}.worktrees"
+    folder = path.parent
+    while folder != holder and holder in folder.parents and folder.is_dir() and not any(folder.iterdir()):
+        folder.rmdir()
+        folder = folder.parent
 
 
 def summarise(names: list[str], limit: int = 3) -> str:
