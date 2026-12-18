@@ -496,6 +496,17 @@ class Upgrade(TriforceTestCase):
         self.assertIn("pull/99", result.stdout)
         self.assertEqual(len(self.pr_creates()), 1)
 
+    def test_start_removes_merged_upgrade_worktree(self) -> None:
+        self.assertOk(self.run_tri("upgrade"))
+        path = self.tmp / "app.worktrees" / "triforce" / "upgrade"
+        self.state["merged_prs"] = [{"headRefName": UPGRADE, "headRefOid": git(path, "rev-parse", "HEAD")}]
+        self.state["issues"]["7"]["body"] = "Spec: specs/widget/"
+        (self.repo / "specs" / "widget").mkdir(parents=True, exist_ok=True)
+        result = self.run_tri("start", "7")
+        self.assertOk(result)
+        self.assertIn(f"Removed merged worktree {path}", result.stdout)
+        self.assertFalse(path.exists())
+
     def test_open_upgrade_without_template_change(self) -> None:
         self.assertOk(self.run_tri("upgrade"))
         self.state["open_prs"] = [{"headRefName": UPGRADE, "number": 99, "url": "https://github.com/owner/app/pull/99"}]

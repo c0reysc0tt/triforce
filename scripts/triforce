@@ -64,6 +64,7 @@ SLUG_RE = re.compile(r"specs/([a-z0-9][a-z0-9-]*)/?")
 CI_APPEAR_SECONDS = int(os.environ.get("TRIFORCE_CI_APPEAR_SECONDS", "180"))
 TEMPLATE_MARKER = Path(".triforce") / "TEMPLATE.md"
 LIST_LIMIT = 10000  # gh cuts lists short (30 by default); the board holds every project's issues
+UPGRADE_BRANCH = "triforce/upgrade"
 # Files a project takes from the template unchanged. A path ending in / covers every file under it.
 UPGRADE_FILES = (
     ".agents/skills/spec-workflow/",
@@ -337,7 +338,7 @@ def ignored_files(path: Path, *pathspec: str) -> list[str]:
 def merged_worktrees(main: Path, keep: str | None = None) -> list[tuple[str, Path, str | None, list[str]]]:
     """Feature worktrees whose pull request merged: (branch, path, reason to keep or None, ignored files)."""
     candidates = {b: p for b, p in worktrees(main).items()
-                  if b.startswith("feat/") and b != keep and p != main}
+                  if (b.startswith("feat/") or b.startswith(UPGRADE_BRANCH)) and b != keep and p != main}
     if not candidates:
         return []
     listing = gh("pr", "list", "--state", "merged", "--limit", str(LIST_LIMIT),
@@ -611,7 +612,6 @@ def copy_file(source: Path, target: Path, root: Path) -> None:
 
 
 UPGRADE_SUBJECT = "Upgrade Triforce files from"
-UPGRADE_BRANCH = "triforce/upgrade"
 
 
 def check_resumable(path: Path, branch: str, base: str, remote_head: str | None) -> None:
