@@ -137,26 +137,27 @@ def check_direct_gh(tree: ast.AST, filename: str) -> list[str]:
     return breaches
 
 
-KNOWN_GIT_COMMANDS = {
-    "add", "branch", "commit", "diff", "fetch", "log", "ls-files", "merge", "push",
-    "rebase", "remote", "rev-list", "rev-parse", "show", "status", "symbolic-ref",
-    "worktree",
-}
+def git_uses_cwd_first(filename: str) -> bool:
+    """check-spec-gate.py defines git(cwd, *args); other git() calls take the command first."""
+    return Path(filename).name == "check-spec-gate.py"
 
 
-def git_command_tokens(call: ast.Call) -> tuple[list[str | None], bool] | None:
-    """Positional git arguments, skipping a leading cwd in git(cwd, command, ...).
+def git_command_tokens(call: ast.Call, filename: str) -> tuple[list[str | None], bool] | None:
+    """Positional git CLI arguments for the helper in this file.
 
+    scripts/triforce and snippets use git(*args, cwd=...): the first positional
+    argument is the command, never a working directory. scripts/check-spec-gate.py
+    uses git(cwd, *args): the command is the second positional argument.
     Returns None when the command itself cannot be read.
     """
     values, starred = positional_info(call)
-    if not values:
-        return None
-    if values[0] is not None:
-        return values, starred
-    if len(values) > 1 and values[1] in KNOWN_GIT_COMMANDS:
+    if git_uses_cwd_first(filename):
+        if len(values) < 2 or values[1] is None:
+            return None
         return values[1:], starred
-    return None
+    if not values or values[0] is None:
+        return None
+    return values, starred
 
 
 def check_list_limits(tree: ast.AST, filename: str) -> list[str]:
@@ -186,7 +187,7 @@ def check_merges(tree: ast.AST, filename: str) -> list[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or call_name(node) != "git":
             continue
-        parsed = git_command_tokens(node)
+        parsed = git_command_tokens(node, filename)
         if parsed is None:
             if allowed_unreadable(filename, node):
                 continue
@@ -211,7 +212,7 @@ def check_worktree_remove(tree: ast.AST, filename: str) -> list[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or call_name(node) != "git":
             continue
-        parsed = git_command_tokens(node)
+        parsed = git_command_tokens(node, filename)
         if parsed is None:
             continue
         tokens, _starred = parsed
@@ -372,10 +373,13 @@ class Policy(unittest.TestCase):
         self.assertTrue(any("worktree remove" in item for item in breaches))
 
     def test_unreadable_git_command_fails_closed(self) -> None:
-        source = 'git(command, "--quiet", "origin/main", cwd=path)\n'
-        breaches = check_source(source)
-        self.assertTrue(breaches)
-        self.assertTrue(any("cannot be read" in item for item in breaches))
+        for source in (
+            'git(command, "--quiet", "origin/main", cwd=path)\n',
+            'git(command, "status", cwd=path)\n',
+        ):
+            breaches = check_source(source)
+            self.assertTrue(breaches, source)
+            self.assertTrue(any("cannot be read" in item for item in breaches), source)
 
     def test_list_limit_keyword_is_not_a_flag(self) -> None:
         source = 'gh("pr", "list", stdin="--limit")\n'
