@@ -82,6 +82,8 @@ UPGRADE_FILES = (
 )
 # AGENTS.md takes the template's text but keeps the project's own copy of these tables.
 AGENTS_KEPT_TABLES = ("## Tool Bindings", "## Project Commands")
+# The project's whole Project Rules section is kept, from its heading to the next ## heading.
+AGENTS_KEPT_SECTION = "## Project Rules"
 # Files every project changes; upgrade reports a difference instead of overwriting them.
 UPGRADE_COMPARE = (".github/workflows/ci.yml",)
 
@@ -566,10 +568,23 @@ def cmd_setup_board(title: str) -> int:
     return 0
 
 
+def heading_start(text: str, heading: str) -> int | None:
+    """Index of a level-2 heading at the start of a line, or None."""
+    needle = heading + "\n"
+    if text.startswith(needle) or text == heading:
+        return 0
+    found = text.find("\n" + needle)
+    if found >= 0:
+        return found + 1
+    if text.endswith("\n" + heading):
+        return len(text) - len(heading)
+    return None
+
+
 def table_span(text: str, heading: str) -> tuple[int, int] | None:
     """Character span of the first Markdown table under a level-2 heading."""
-    start = text.find(heading + "\n")
-    if start < 0:
+    start = heading_start(text, heading)
+    if start is None:
         return None
     end_section = text.find("\n## ", start + len(heading))
     end_section = len(text) if end_section < 0 else end_section + 1
@@ -586,11 +601,24 @@ def table_span(text: str, heading: str) -> tuple[int, int] | None:
     return None if span_start is None else (span_start, span_end)
 
 
+def section_span(text: str, heading: str) -> tuple[int, int] | None:
+    """Character span of a level-2 section, from its heading to the next ## heading."""
+    start = heading_start(text, heading)
+    if start is None:
+        return None
+    end = text.find("\n## ", start + len(heading))
+    return (start, len(text) if end < 0 else end + 1)
+
+
 def merge_agents(template_text: str, project_text: str) -> str:
     for heading in AGENTS_KEPT_TABLES:
         theirs, ours = table_span(template_text, heading), table_span(project_text, heading)
         if theirs and ours:
             template_text = template_text[:theirs[0]] + project_text[ours[0]:ours[1]] + template_text[theirs[1]:]
+    theirs = section_span(template_text, AGENTS_KEPT_SECTION)
+    ours = section_span(project_text, AGENTS_KEPT_SECTION)
+    if theirs and ours:
+        template_text = template_text[:theirs[0]] + project_text[ours[0]:ours[1]] + template_text[theirs[1]:]
     return template_text
 
 
@@ -731,8 +759,8 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
     lines = [f"Brings the Triforce template's shared files up to {source}@{sha}.", "",
              "Changed:", *[f"- `{name}`" for name in changed], "",
              "`AGENTS.md` takes the template's text with this project's Tool Bindings and Project Commands "
-             "tables kept. Files the template no longer ships are not deleted. Running upgrade again while "
-             "this is open adds the template's newer files here as another commit."]
+             "tables and its Project Rules section kept. Files the template no longer ships are not deleted. "
+             "Running upgrade again while this is open adds the template's newer files here as another commit."]
     if differs:
         lines += ["", "Differs from the template, not changed (compare by hand):",
                   *[f"- [`{name}`](https://github.com/{source}/blob/{sha}/{name})" for name in differs]]

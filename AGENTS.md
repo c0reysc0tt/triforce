@@ -60,3 +60,8 @@ Collaboration rules:
 | Unit tests (fast) | _not set_ |
 | Full test suite | _not set_ |
 | Build / run | _not set_ |
+
+## Project Rules
+This section holds rules specific to this project. `scripts/triforce upgrade` keeps it as it is. Examples: safety limits on what agents may do; how claims must be evidenced; sources of truth in priority order (for example issues, then specs, then docs); archive folders agents read only when an issue names a file there.
+
+_None yet._

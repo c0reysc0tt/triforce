@@ -395,8 +395,22 @@ New template text.
 | --- | --- |
 | Format check | _not set_ |
 
+Template text immediately before project rules.
+
+## Project Rules
+Starter project rules from the template.
+
 ## Tail
+Template text immediately after project rules.
 """
+
+
+def project_rules_section(text: str) -> str:
+    """The ## Project Rules section, from its heading to the next ## heading."""
+    heading = "## Project Rules\n"
+    start = 0 if text.startswith(heading) else text.index("\n" + heading) + 1
+    end = text.find("\n## ", start + len("## Project Rules"))
+    return text[start:] if end < 0 else text[start:end + 1]
 
 
 class Upgrade(TriforceTestCase):
@@ -451,6 +465,8 @@ class Upgrade(TriforceTestCase):
         self.assertNotIn("DefaultTool", agents)
         self.assertIn("echo lint-ran", agents)
         self.assertIn("## Tail", agents)
+        self.assertIn("Starter project rules from the template.", agents)
+        self.assertGreater(agents.index("## Project Rules"), agents.index("## Project Commands"))
         self.assertNotIn(".triforce/TEMPLATE.md", git(self.repo, "ls-tree", "-r", "--name-only",
                                                        f"origin/{UPGRADE}"))
         [create] = [c["args"] for c in self.calls() if c["args"][:2] == ["pr", "create"]]
@@ -701,6 +717,69 @@ class Upgrade(TriforceTestCase):
         result = self.run_tri("upgrade")
         self.assertEqual(result.returncode, 1)
         self.assertIn("template repository", result.stderr)
+
+    def write_project_agents(self, extra: str) -> str:
+        agents = (self.repo / "AGENTS.md").read_text() + extra
+        (self.repo / "AGENTS.md").write_text(agents)
+        commit_all(self.repo, "project agents")
+        git(self.repo, "push", "-q")
+        return agents
+
+    def test_keeps_project_rules_byte_for_byte(self) -> None:
+        rules = (
+            "## Project Rules\n"
+            "Keep these rules.\n"
+            "\n"
+            "### Safety\n"
+            "Do not delete owner files.\n"
+            "\n"
+            "| Rule | Limit |\n"
+            "| --- | --- |\n"
+            "| writes | feature branches |\n"
+            "\n"
+            "\n"
+        )
+        original = self.write_project_agents("\n" + rules)
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        merged = self.branch_file("AGENTS.md")
+        self.assertEqual(project_rules_section(merged), project_rules_section(original))
+        self.assertEqual(project_rules_section(merged), rules)
+
+    def test_template_text_around_project_rules_is_kept(self) -> None:
+        self.write_project_agents(
+            "\nProject text immediately before project rules.\n\n"
+            "## Project Rules\n"
+            "Project-owned rules.\n"
+        )
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        merged = self.branch_file("AGENTS.md")
+        self.assertIn("Template text immediately before project rules.", merged)
+        self.assertIn("Template text immediately after project rules.", merged)
+        self.assertNotIn("Project text immediately before project rules.", merged)
+        self.assertIn("Project-owned rules.", merged)
+        self.assertNotIn("Starter project rules from the template.", merged)
+        before, _, after = merged.partition("## Project Rules\n")
+        self.assertTrue(before.endswith("Template text immediately before project rules.\n\n"))
+        self.assertIn("## Tail\nTemplate text immediately after project rules.", after)
+
+    def test_missing_project_rules_gets_starter_section(self) -> None:
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        merged = self.branch_file("AGENTS.md")
+        self.assertEqual(project_rules_section(merged), project_rules_section(TEMPLATE_AGENTS))
+        self.assertGreater(merged.index("## Project Rules"), merged.index("## Project Commands"))
+        self.assertLess(merged.index("## Project Rules"), merged.index("## Tail"))
+
+    def test_keeps_tool_bindings_and_project_commands(self) -> None:
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        merged = self.branch_file("AGENTS.md")
+        self.assertIn("| Worker | MyTool |", merged)
+        self.assertNotIn("DefaultTool", merged)
+        self.assertIn("echo lint-ran", merged)
+        self.assertNotIn("| Format check | _not set_ |", merged)
 
 
 class Check(TriforceTestCase):
