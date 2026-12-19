@@ -84,20 +84,10 @@ def positional_info(call: ast.Call) -> tuple[list[str | None], bool]:
     return values, starred
 
 
-def keyword_strings(call: ast.Call) -> list[str]:
-    found = []
-    for keyword in call.keywords:
-        text = literal_str(keyword.value) if keyword.value is not None else None
-        if text is not None:
-            found.append(text)
-        if keyword.arg:
-            found.append(keyword.arg)
-    return found
-
-
-def readable_strings(call: ast.Call) -> list[str]:
+def cli_strings(call: ast.Call) -> list[str]:
+    """Literal positional CLI arguments. Keyword values are not command flags."""
     values, _starred = positional_info(call)
-    return [value for value in values if value is not None] + keyword_strings(call)
+    return [value for value in values if value is not None]
 
 
 def breach(filename: str, node: ast.AST, rule: str) -> str:
@@ -154,13 +144,19 @@ KNOWN_GIT_COMMANDS = {
 }
 
 
-def git_command_tokens(call: ast.Call) -> tuple[list[str], bool]:
-    """Readable git subcommand tokens, skipping a leading cwd in git(cwd, ...)."""
+def git_command_tokens(call: ast.Call) -> tuple[list[str | None], bool] | None:
+    """Positional git arguments, skipping a leading cwd in git(cwd, command, ...).
+
+    Returns None when the command itself cannot be read.
+    """
     values, starred = positional_info(call)
-    tokens = [value for value in values if value is not None]
-    if tokens and tokens[0] not in KNOWN_GIT_COMMANDS and len(tokens) > 1:
-        tokens = tokens[1:]
-    return tokens, starred
+    if not values:
+        return None
+    if values[0] is not None:
+        return values, starred
+    if len(values) > 1 and values[1] in KNOWN_GIT_COMMANDS:
+        return values[1:], starred
+    return None
 
 
 def check_list_limits(tree: ast.AST, filename: str) -> list[str]:
@@ -169,7 +165,7 @@ def check_list_limits(tree: ast.AST, filename: str) -> list[str]:
         if not isinstance(node, ast.Call) or call_name(node) not in {"gh", "gh_json"}:
             continue
         values, starred = positional_info(node)
-        strings = readable_strings(node)
+        strings = cli_strings(node)
         is_list = any(value in LIST_COMMANDS for value in strings)
         command_readable = bool(values) and values[0] is not None and (
             len(values) == 1 or values[1] is not None or values[0] not in {"pr", "project", "issue", "repo", "label"}
@@ -190,24 +186,23 @@ def check_merges(tree: ast.AST, filename: str) -> list[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or call_name(node) != "git":
             continue
-        tokens, starred = git_command_tokens(node)
-        strings = readable_strings(node)
-        if "rebase" in strings:
-            breaches.append(breach(filename, node, "git rebase is not used"))
-            continue
-        if not tokens:
+        parsed = git_command_tokens(node)
+        if parsed is None:
             if allowed_unreadable(filename, node):
                 continue
             breaches.append(breach(filename, node, "git command cannot be read"))
             continue
-        if tokens[0] != "merge":
+        tokens, _starred = parsed
+        strings = [value for value in tokens if value is not None]
+        if strings and strings[0] == "rebase":
+            breaches.append(breach(filename, node, "git rebase is not used"))
+            continue
+        if not strings or strings[0] != "merge":
             continue
         if "--abort" in strings:
             continue
         if "--no-overwrite-ignore" not in strings:
             breaches.append(breach(filename, node, "git merge must pass --no-overwrite-ignore"))
-        elif starred and "--no-overwrite-ignore" not in strings:
-            breaches.append(breach(filename, node, "git merge flag cannot be read"))
     return breaches
 
 
@@ -216,18 +211,19 @@ def check_worktree_remove(tree: ast.AST, filename: str) -> list[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or call_name(node) != "git":
             continue
-        tokens, starred = git_command_tokens(node)
-        strings = readable_strings(node)
-        is_remove = len(tokens) >= 2 and tokens[0] == "worktree" and tokens[1] == "remove"
-        if not tokens or (tokens[0] == "worktree" and (len(tokens) < 2 or starred and "remove" not in strings)):
-            if tokens and tokens[0] != "worktree":
-                continue
+        parsed = git_command_tokens(node)
+        if parsed is None:
+            continue
+        tokens, _starred = parsed
+        strings = [value for value in tokens if value is not None]
+        if not strings or strings[0] != "worktree":
+            continue
+        if len(tokens) < 2 or tokens[1] is None:
             if allowed_unreadable(filename, node):
                 continue
-            if not tokens or tokens[0] == "worktree" and "remove" not in strings and (len(tokens) < 2):
-                breaches.append(breach(filename, node, "git worktree command cannot be read"))
-                continue
-        if not is_remove:
+            breaches.append(breach(filename, node, "git worktree command cannot be read"))
+            continue
+        if tokens[1] != "remove":
             continue
         function = enclosing_function(node)
         if function not in WORKTREE_REMOVE_FUNCS:
@@ -374,6 +370,22 @@ class Policy(unittest.TestCase):
         source = 'def cmd_start():\n    git("worktree", "remove", str(path), cwd=main)\n'
         breaches = check_source(source)
         self.assertTrue(any("worktree remove" in item for item in breaches))
+
+    def test_unreadable_git_command_fails_closed(self) -> None:
+        source = 'git(command, "--quiet", "origin/main", cwd=path)\n'
+        breaches = check_source(source)
+        self.assertTrue(breaches)
+        self.assertTrue(any("cannot be read" in item for item in breaches))
+
+    def test_list_limit_keyword_is_not_a_flag(self) -> None:
+        source = 'gh("pr", "list", stdin="--limit")\n'
+        breaches = check_source(source)
+        self.assertTrue(any("--limit" in item for item in breaches))
+
+    def test_merge_flag_keyword_is_not_a_flag(self) -> None:
+        source = 'git("merge", "origin/main", stdin="--no-overwrite-ignore")\n'
+        breaches = check_source(source)
+        self.assertTrue(any("--no-overwrite-ignore" in item for item in breaches))
 
     def test_role_file_tool_name_negative(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
