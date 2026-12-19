@@ -23,7 +23,7 @@ You are the Worker (see Roles and Workflow in `AGENTS.md`). You implement one is
 
 1. Run `scripts/triforce start <issue>` for the PR's issue to get its worktree, up to date. The issue stays In Review. If `start` merged commits from the default branch, re-read the spec files before changing code: a finding may have been settled by a spec change.
 2. Read the review and its comments: `gh pr view <n> --comments` and `gh api repos/{owner}/{repo}/pulls/<n>/comments`. Skip threads the Owner resolved.
-3. Fix each finding on the same branch, so the PR stays open. Reply on each finding's thread with the commit that addresses it, or why you did not change it; leave resolving threads to the Reviewer. Run the fast checks, commit, push, and wait for CI as in step 8 above.
+3. Fix each finding on the same branch, so the PR stays open. Fix the class, not the example: when a finding gives a reproduction, name the rule it breaks, find every input of that shape, and fix them all with one rule rather than a special case. Test a variant as well as the reported example. Reply on each finding's thread with the commit that addresses it, or why you did not change it; leave resolving threads to the Reviewer. Run the fast checks, commit, push, and wait for CI as in step 8 above.
 4. Report what changed. The Reviewer reviews the new head when the Owner asks.
 
 ## Limits
