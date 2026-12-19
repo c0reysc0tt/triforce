@@ -30,7 +30,7 @@ Worker:
 
 Reviewer: review as in the Reviewer profile, with the issue and its parent standing in for the spec, and the template checks (run by CI) as the Project Commands. Check the rules above as well, especially the safety rule on destroying files and the shipped-files rule. Post with `scripts/triforce review`.
 
-The Owner merges. The Planner keeps the parent issue's checklist of slices current.
+The Owner merges. After each merge the Planner updates `main`, ticks the slice in the parent issue's checklist, and runs `scripts/triforce clean` to list merged worktrees, then `scripts/triforce clean --yes` when they hold no ignored files the Owner might want (`start`, which removes them in projects, is not used here).
 
 ## Template checks
 
