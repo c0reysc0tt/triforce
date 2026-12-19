@@ -137,27 +137,22 @@ def check_direct_gh(tree: ast.AST, filename: str) -> list[str]:
     return breaches
 
 
-def git_uses_cwd_first(filename: str) -> bool:
-    """check-spec-gate.py defines git(cwd, *args); other git() calls take the command first."""
-    return Path(filename).name == "check-spec-gate.py"
+def git_command_tokens(call: ast.Call) -> tuple[list[str | None], bool] | None:
+    """Positional git CLI arguments. The first positional argument is the command.
 
-
-def git_command_tokens(call: ast.Call, filename: str) -> tuple[list[str | None], bool] | None:
-    """Positional git CLI arguments for the helper in this file.
-
-    scripts/triforce and snippets use git(*args, cwd=...): the first positional
-    argument is the command, never a working directory. scripts/check-spec-gate.py
-    uses git(cwd, *args): the command is the second positional argument.
-    Returns None when the command itself cannot be read.
+    cwd is keyword-only. A non-literal first argument is an unreadable command,
+    never a working directory. Returns None when the command cannot be read.
     """
     values, starred = positional_info(call)
-    if git_uses_cwd_first(filename):
-        if len(values) < 2 or values[1] is None:
-            return None
-        return values[1:], starred
     if not values or values[0] is None:
         return None
     return values, starred
+
+
+def gh_command_readable(call: ast.Call) -> bool:
+    """The first two positional arguments of gh()/gh_json() are the command."""
+    values, _starred = positional_info(call)
+    return len(values) >= 2 and values[0] is not None and values[1] is not None
 
 
 def check_list_limits(tree: ast.AST, filename: str) -> list[str]:
@@ -165,20 +160,15 @@ def check_list_limits(tree: ast.AST, filename: str) -> list[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or call_name(node) not in {"gh", "gh_json"}:
             continue
-        values, starred = positional_info(node)
         strings = cli_strings(node)
-        is_list = any(value in LIST_COMMANDS for value in strings)
-        command_readable = bool(values) and values[0] is not None and (
-            len(values) == 1 or values[1] is not None or values[0] not in {"pr", "project", "issue", "repo", "label"}
-        )
-        if is_list:
-            if "--limit" not in strings:
-                breaches.append(breach(filename, node, "gh listing must pass --limit"))
-            continue
-        if not command_readable or (starred and not strings):
+        if not gh_command_readable(node):
             if allowed_unreadable(filename, node):
                 continue
             breaches.append(breach(filename, node, "gh listing command cannot be read"))
+            continue
+        is_list = any(value in LIST_COMMANDS for value in strings)
+        if is_list and "--limit" not in strings:
+            breaches.append(breach(filename, node, "gh listing must pass --limit"))
     return breaches
 
 
@@ -187,7 +177,7 @@ def check_merges(tree: ast.AST, filename: str) -> list[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or call_name(node) != "git":
             continue
-        parsed = git_command_tokens(node, filename)
+        parsed = git_command_tokens(node)
         if parsed is None:
             if allowed_unreadable(filename, node):
                 continue
@@ -212,7 +202,7 @@ def check_worktree_remove(tree: ast.AST, filename: str) -> list[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or call_name(node) != "git":
             continue
-        parsed = git_command_tokens(node, filename)
+        parsed = git_command_tokens(node)
         if parsed is None:
             continue
         tokens, _starred = parsed
@@ -329,8 +319,15 @@ class Policy(unittest.TestCase):
         self.assertTrue(any("--limit" in item for item in breaches))
 
     def test_list_limit_unreadable_command_fails_closed(self) -> None:
-        source = 'gh(*args)\n'
-        self.assertTrue(check_source(source))
+        for source in (
+            'gh(*args)\n',
+            'gh(sub, "list")\n',
+            'gh("pr", sub, "--limit", "10")\n',
+            'gh(sub, "list", "--limit", "10")\n',
+        ):
+            breaches = check_source(source)
+            self.assertTrue(breaches, source)
+            self.assertTrue(any("cannot be read" in item for item in breaches), source)
 
     def test_list_limit_allows_starred_when_flag_present(self) -> None:
         source = 'gh_json("project", "item-list", *board_args(board), "--limit", "10")\n'
@@ -376,6 +373,8 @@ class Policy(unittest.TestCase):
         for source in (
             'git(command, "--quiet", "origin/main", cwd=path)\n',
             'git(command, "status", cwd=path)\n',
+            'git(command, "merge", "--no-overwrite-ignore", cwd=path)\n',
+            'git(*args, cwd=path)\n',
         ):
             breaches = check_source(source)
             self.assertTrue(breaches, source)

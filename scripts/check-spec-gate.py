@@ -51,7 +51,7 @@ class Blocked(Exception):
     pass
 
 
-def git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+def git(*args: str, cwd: Path) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
     except OSError as error:
@@ -62,14 +62,14 @@ def worktree_root(target: Path) -> Path | None:
     directory = target
     while not directory.is_dir():
         directory = directory.parent
-    result = git(directory, "rev-parse", "--show-toplevel")
+    result = git("rev-parse", "--show-toplevel", cwd=directory)
     if result.returncode != 0:
         return None
     return Path(result.stdout.strip()).resolve()
 
 
 def current_branch(root: Path) -> str | None:
-    result = git(root, "symbolic-ref", "--short", "-q", "HEAD")
+    result = git("symbolic-ref", "--short", "-q", "HEAD", cwd=root)
     if result.returncode == 0:
         return result.stdout.strip()
     if result.returncode == 1:
@@ -104,7 +104,7 @@ def template_state(root: Path) -> str:
         found = TEMPLATE_REPO_RE.search(marker.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
         found = None
-    origin = git(root, "remote", "get-url", "origin")
+    origin = git("remote", "get-url", "origin", cwd=root)
     if found and origin.returncode == 0 and github_slug(origin.stdout) == found.group(1).lower():
         return "template"
     return "uninitialised"
