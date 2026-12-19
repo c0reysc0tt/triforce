@@ -568,26 +568,63 @@ def cmd_setup_board(title: str) -> int:
     return 0
 
 
+def line_body(line: str) -> str:
+    """A line without its original ending (`\\n`, `\\r\\n` or `\\r`)."""
+    if line.endswith("\r\n"):
+        return line[:-2]
+    if line.endswith("\n") or line.endswith("\r"):
+        return line[:-1]
+    return line
+
+
+def fence_opener(body: str) -> tuple[str, int] | None:
+    match = re.match(r" {0,3}(`{3,}|~{3,})", body)
+    if not match:
+        return None
+    marker = match.group(1)
+    return marker[0], len(marker)
+
+
+def closes_fence(body: str, fence: tuple[str, int]) -> bool:
+    char, length = fence
+    return re.fullmatch(rf" {{0,3}}{re.escape(char)}{{{length},}}[ \t]*", body) is not None
+
+
+def level2_headings(text: str) -> list[tuple[int, str]]:
+    """Offsets and texts of real level-2 ATX headings, skipping fenced examples."""
+    headings: list[tuple[int, str]] = []
+    offset = 0
+    fence: tuple[str, int] | None = None
+    for line in text.splitlines(keepends=True):
+        body = line_body(line)
+        if fence is None:
+            opener = fence_opener(body)
+            if opener:
+                fence = opener
+            else:
+                stripped = body.lstrip(" ")
+                if len(body) - len(stripped) <= 3 and stripped.startswith("## ") and not stripped.startswith("###"):
+                    headings.append((offset, stripped.rstrip()))
+        elif closes_fence(body, fence):
+            fence = None
+        offset += len(line)
+    return headings
+
+
 def heading_start(text: str, heading: str) -> int | None:
     """Index of a level-2 heading at the start of a line, or None."""
-    needle = heading + "\n"
-    if text.startswith(needle) or text == heading:
-        return 0
-    found = text.find("\n" + needle)
-    if found >= 0:
-        return found + 1
-    if text.endswith("\n" + heading):
-        return len(text) - len(heading)
+    for offset, found in level2_headings(text):
+        if found == heading:
+            return offset
     return None
 
 
 def table_span(text: str, heading: str) -> tuple[int, int] | None:
     """Character span of the first Markdown table under a level-2 heading."""
-    start = heading_start(text, heading)
-    if start is None:
+    span = section_span(text, heading)
+    if span is None:
         return None
-    end_section = text.find("\n## ", start + len(heading))
-    end_section = len(text) if end_section < 0 else end_section + 1
+    start, end_section = span
     offset = start
     span_start = span_end = None
     for line in text[start:end_section].splitlines(keepends=True):
@@ -606,8 +643,10 @@ def section_span(text: str, heading: str) -> tuple[int, int] | None:
     start = heading_start(text, heading)
     if start is None:
         return None
-    end = text.find("\n## ", start + len(heading))
-    return (start, len(text) if end < 0 else end + 1)
+    for offset, _found in level2_headings(text):
+        if offset > start:
+            return (start, offset)
+    return (start, len(text))
 
 
 def merge_agents(template_text: str, project_text: str) -> str:
@@ -714,10 +753,10 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
             copy_file(clone / name, path / name, path)
         agents_template, agents_project = clone / "AGENTS.md", path / "AGENTS.md"
         if agents_template.is_file():
-            merged = agents_template.read_text(encoding="utf-8")
+            merged = agents_template.read_bytes().decode("utf-8")
             if agents_project.is_file():
-                merged = merge_agents(merged, agents_project.read_text(encoding="utf-8"))
-            agents_project.write_text(merged, encoding="utf-8")
+                merged = merge_agents(merged, agents_project.read_bytes().decode("utf-8"))
+            agents_project.write_bytes(merged.encode("utf-8"))
         config_path = path / CONFIG
         try:
             config = json.loads(config_path.read_text())

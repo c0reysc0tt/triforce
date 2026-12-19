@@ -781,6 +781,55 @@ class Upgrade(TriforceTestCase):
         self.assertIn("echo lint-ran", merged)
         self.assertNotIn("| Format check | _not set_ |", merged)
 
+    def branch_bytes(self, name: str) -> bytes:
+        result = subprocess.run(
+            ["git", "show", f"origin/{UPGRADE}:{name}"],
+            cwd=self.repo, check=True, capture_output=True,
+        )
+        return result.stdout
+
+    def test_fenced_heading_does_not_end_project_rules(self) -> None:
+        rules = (
+            "## Project Rules\n"
+            "Keep these rules.\n"
+            "\n"
+            "```md\n"
+            "## Sample\n"
+            "```\n"
+            "\n"
+            "Still a project rule.\n"
+        )
+        self.write_project_agents("\n" + rules)
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        merged = self.branch_file("AGENTS.md")
+        self.assertIn(rules, merged)
+        start = merged.index("## Project Rules\n")
+        end = merged.index("## Tail", start)
+        self.assertEqual(merged[start:end], rules)
+        self.assertLess(merged.index("Still a project rule."), merged.index("## Tail"))
+
+    def test_keeps_project_rules_crlf_bytes(self) -> None:
+        rules = (
+            b"## Project Rules\r\n"
+            b"Keep CRLF rules.\r\n"
+            b"\r\n"
+            b"### Safety\r\n"
+            b"Do not delete owner files.\r\n"
+            b"\r\n"
+        )
+        agents = (self.repo / "AGENTS.md").read_bytes() + b"\n" + rules
+        (self.repo / "AGENTS.md").write_bytes(agents)
+        commit_all(self.repo, "crlf project rules")
+        git(self.repo, "push", "-q")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        merged = self.branch_bytes("AGENTS.md")
+        start = merged.index(b"## Project Rules\r\n")
+        end = merged.index(b"## Tail", start)
+        self.assertEqual(merged[start:end], rules)
+        self.assertIn(b"\r\n", merged[start:end])
+
 
 class Check(TriforceTestCase):
     def test_fast_runs_set_commands(self) -> None:
