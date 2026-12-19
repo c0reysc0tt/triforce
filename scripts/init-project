@@ -37,6 +37,7 @@ path.write_text(json.dumps(config, indent=2) + "\n")
 PY
 
 rm -rf .triforce
+rm -f .github/workflows/template-checks.yml
 # The template's license covers the template, not the project; the Owner chooses one.
 rm -f LICENSE
 cat > README.md <<EOF

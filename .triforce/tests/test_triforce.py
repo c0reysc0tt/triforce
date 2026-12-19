@@ -422,6 +422,7 @@ class Upgrade(TriforceTestCase):
             ".codex/agents/reviewer.toml": "reviewer v2\n",
             ".agents/skills/spec-workflow/SKILL.md": "skill v2\n",
             ".github/workflows/ci.yml": "template ci\n",
+            ".github/workflows/template-checks.yml": "template checks\n",
             ".triforce/TEMPLATE.md": "template_repo: owner/template\n",
             "docs/README.md": "template notes\n",
             "AGENTS.md": TEMPLATE_AGENTS,
@@ -459,6 +460,8 @@ class Upgrade(TriforceTestCase):
         self.assertEqual(self.branch_file(".claude/skills/spec-workflow"), "../../.agents/skills/spec-workflow")
         self.assertEqual(self.branch_file("docs/README.md"), "project notes")
         self.assertEqual(self.branch_file(".github/workflows/ci.yml"), "project ci")
+        self.assertNotIn(".github/workflows/template-checks.yml",
+                         git(self.repo, "ls-tree", "-r", "--name-only", f"origin/{UPGRADE}"))
         agents = self.branch_file("AGENTS.md")
         self.assertIn("New template text.", agents)
         self.assertIn("| Worker | MyTool |", agents)
@@ -605,7 +608,7 @@ class Upgrade(TriforceTestCase):
         commit_all(other, "remote work")
         git(other, "push", "-q")
         (path / "local.txt").write_text("y\n")
-        commit_all(path, f"Upgrade Triforce files from local")
+        commit_all(path, "Upgrade Triforce files from local")
         result = self.run_tri("upgrade")
         self.assertEqual(result.returncode, 1)
         self.assertIn("differs from origin", result.stderr)
@@ -717,6 +720,15 @@ class Upgrade(TriforceTestCase):
         result = self.run_tri("upgrade")
         self.assertEqual(result.returncode, 1)
         self.assertIn("template repository", result.stderr)
+
+    def test_upgrade_leaves_template_checks_workflow(self) -> None:
+        path = self.repo / ".github" / "workflows" / "template-checks.yml"
+        path.write_text("keep me\n")
+        commit_all(self.repo, "project template checks")
+        git(self.repo, "push", "-q")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file(".github/workflows/template-checks.yml"), "keep me")
 
     def write_project_agents(self, extra: str) -> str:
         agents = (self.repo / "AGENTS.md").read_text() + extra

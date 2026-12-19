@@ -1,0 +1,54 @@
+# Template-only checks. scripts/init-project deletes this file. upgrade does not ship it.
+# Python 3.9 is the lowest version the scripts support. If a runner cannot provide 3.9,
+# actions/setup-python should use the lowest version it can, and that substitution belongs
+# in this comment.
+name: Template checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+
+      - name: Install checkers
+        run: |
+          python -m pip install pyflakes==3.2.0
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck
+          else
+            brew install shellcheck
+          fi
+
+      - name: Lint
+        run: |
+          python -m py_compile scripts/check-spec-gate.py scripts/triforce .triforce/tests/*.py
+          bash -n scripts/init-project
+          shellcheck --shell=bash scripts/init-project
+          if [ -f .githooks/pre-commit ]; then
+            shellcheck --shell=bash .githooks/pre-commit
+          fi
+          python -m pyflakes scripts/triforce scripts/check-spec-gate.py .triforce/tests/*.py
+
+      - name: Tests
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.com
+          git config --global init.defaultBranch main
+          python -m unittest discover -s .triforce/tests

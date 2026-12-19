@@ -15,6 +15,7 @@ This repository is the Triforce template source. The lifecycle in `AGENTS.md` (s
 - Stay tool-agnostic: shipped files name roles (Planner, Worker, Reviewer), not tools, except the Tool Bindings table in `AGENTS.md` and each tool's own config files. Do not prescribe how the Owner opens or arranges their tools.
 - Scripts never destroy what Git cannot give back unless the Owner asks for it by name. Uncommitted changes, untracked files, ignored files and unpushed commits count as the Owner's: before `git worktree remove`, `reset --hard`, `clean`, `rmtree`, a forced push or a merge abort, check for them and stop or keep the worktree if any exist. `git worktree remove` without `--force` still deletes ignored files, and a plain `git merge` overwrites an ignored file when the incoming commit tracks its path: merges use `--no-overwrite-ignore`, and rebases are not used. Every such guard gets a test that fails when the guard is removed.
 - Every `gh` listing passes `--limit` (`LIST_LIMIT` in `scripts/triforce`): `gh` returns 30 entries by default, and the shared board holds every project's issues.
+- When a review finding breaks a written rule that a check could catch, add the check as well as the fix.
 - Before committing, run the template checks below and keep them passing.
 
 ## Worker changes
@@ -34,11 +35,13 @@ The Owner merges. After each merge the Planner updates `main`, ticks the slice i
 
 ## Template checks
 
-CI runs these too, in the Template checks step.
+CI runs these in `.github/workflows/template-checks.yml` on Linux and macOS with Python 3.9.
 
 | Purpose | Command |
 | --- | --- |
 | Lint | `python3 -m py_compile scripts/check-spec-gate.py scripts/triforce .triforce/tests/*.py && bash -n scripts/init-project` |
+| Shell | `shellcheck --shell=bash scripts/init-project` (and `.githooks/pre-commit` when that file exists) |
+| Pyflakes | `python3 -m pyflakes scripts/triforce scripts/check-spec-gate.py .triforce/tests/*.py` |
 | Tests | `python3 -m unittest discover -s .triforce/tests` |
 
 ## Layout
@@ -47,7 +50,8 @@ CI runs these too, in the Template checks step.
 | --- | --- | --- |
 | `AGENTS.md`, `.agents/`, `.claude/`, `.codex/`, `.opencode/`, `opencode.jsonc` | yes | Rules, roles, tool bindings, role profiles, skills and spec gate hooks |
 | `scripts/` | yes | Spec gate, `triforce` (workflow commands), `init-project` |
-| `.github/workflows/` | yes | CI (Project Commands; template checks only while this file exists) and the stale-approval label cleaner |
+| `.github/workflows/ci.yml`, `.github/workflows/review-label.yml` | yes | CI (Project Commands) and the stale-approval label cleaner |
+| `.github/workflows/template-checks.yml` | no (deleted by `init-project`) | Template checks: compile, shellcheck, pyflakes, and the tests in `.triforce/tests/` |
 | `triforce.json` | yes (board `null` until `init-project`) | Which board the workflow uses |
 | `docs/` | yes | `README.md` starter and `triforce.md` (roles, setup, workflow, commands) |
 | `specs/` | yes (empty) | Project specs |
@@ -62,4 +66,4 @@ cd <name>
 bash scripts/init-project
 ```
 
-`init-project` refuses to run in the template itself. It deletes `.triforce/`, writes a starter `README.md`, sets up the board (`scripts/triforce setup-board`), and lists the remaining manual steps.
+`init-project` refuses to run in the template itself. It deletes `.triforce/` and `.github/workflows/template-checks.yml`, writes a starter `README.md`, sets up the board (`scripts/triforce setup-board`), and lists the remaining manual steps.
