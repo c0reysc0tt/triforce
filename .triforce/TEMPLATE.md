@@ -8,7 +8,7 @@ This repository is the Triforce template source. The lifecycle in `AGENTS.md` (s
 
 ## Rules for the template
 
-- Work directly on `main`. No GitHub issues, PRs, worktrees, phase approvals or task breakdowns are needed.
+- The Owner and the Planner may work directly on `main`, without issues, specs or PRs. Work handed to a Worker goes through an issue and a reviewed PR instead (see Worker changes below).
 - The spec gate allows every edit here: `scripts/check-spec-gate.py` switches off while this file exists and `origin` is the `template_repo` above. In a copy with any other `origin` the gate stays on and tells the owner to run `scripts/init-project`.
 - Keep shipped files generic. Anything about building the template lives under `.triforce/`, which `scripts/init-project` deletes. `specs/` stays empty and `docs/README.md` stays a starter.
 - Write documents as descriptions of how the system works, without before/after framing.
@@ -16,6 +16,21 @@ This repository is the Triforce template source. The lifecycle in `AGENTS.md` (s
 - Scripts never destroy what Git cannot give back unless the Owner asks for it by name. Uncommitted changes, untracked files, ignored files and unpushed commits count as the Owner's: before `git worktree remove`, `reset --hard`, `clean`, `rmtree`, a forced push or a merge abort, check for them and stop or keep the worktree if any exist. `git worktree remove` without `--force` still deletes ignored files, and a plain `git merge` overwrites an ignored file when the incoming commit tracks its path: merges use `--no-overwrite-ignore`, and rebases are not used. Every such guard gets a test that fails when the guard is removed.
 - Every `gh` listing passes `--limit` (`LIST_LIMIT` in `scripts/triforce`): `gh` returns 30 entries by default, and the shared board holds every project's issues.
 - Before committing, run the template checks below and keep them passing.
+
+## Worker changes
+
+Larger changes are split by the Planner into PR-sized GitHub issues in this repository, each with its acceptance criteria. An issue's body is its spec: there is no `specs/` folder and no board here, so `scripts/triforce next`, `start` and `status` do not apply. The Owner names the issue ("work on #12").
+
+Worker:
+1. Read the issue and its parent issue (named on its `Parent:` line), and this file. If it says `Blocked by #<n>` and that issue is open, stop and say so.
+2. Create a worktree from the latest `main`: `git fetch origin && git worktree add ../triforce.worktrees/feat/<n>-<slug> -b feat/<n>-<slug> origin/main`, and work only there. To resume, reuse it and merge `origin/main` into it with `git merge --no-overwrite-ignore origin/main`.
+3. Implement the criteria with tests, following the rules above. Run the template checks below before each commit.
+4. Push and open a PR whose body says `Closes #<n>` and, for each criterion, how it is met and which test shows it. Then run `scripts/triforce ci <pr>` and fix failures as in the Worker profile.
+5. Address reviews on the same branch, as in the Worker profile.
+
+Reviewer: review as in the Reviewer profile, with the issue and its parent standing in for the spec, and the template checks (run by CI) as the Project Commands. Check the rules above as well, especially the safety rule on destroying files and the shipped-files rule. Post with `scripts/triforce review`.
+
+The Owner merges. The Planner keeps the parent issue's checklist of slices current.
 
 ## Template checks
 
