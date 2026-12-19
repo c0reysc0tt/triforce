@@ -830,6 +830,19 @@ class Upgrade(TriforceTestCase):
         self.assertEqual(merged[start:end], rules)
         self.assertIn(b"\r\n", merged[start:end])
 
+    def test_project_rules_without_final_newline_keeps_following_heading(self) -> None:
+        agents = (self.repo / "AGENTS.md").read_text() + "\n## Project Rules\nKeep this."
+        (self.repo / "AGENTS.md").write_text(agents)
+        commit_all(self.repo, "project rules without newline")
+        git(self.repo, "push", "-q")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        merged = self.branch_file("AGENTS.md")
+        self.assertIn("Keep this.", merged)
+        self.assertNotIn("Keep this.## Tail", merged)
+        self.assertIn("Keep this.\n## Tail", merged)
+        self.assertIn("Template text immediately after project rules.", merged)
+
 
 class Check(TriforceTestCase):
     def test_fast_runs_set_commands(self) -> None:

@@ -657,7 +657,11 @@ def merge_agents(template_text: str, project_text: str) -> str:
     theirs = section_span(template_text, AGENTS_KEPT_SECTION)
     ours = section_span(project_text, AGENTS_KEPT_SECTION)
     if theirs and ours:
-        template_text = template_text[:theirs[0]] + project_text[ours[0]:ours[1]] + template_text[theirs[1]:]
+        kept = project_text[ours[0]:ours[1]]
+        after = template_text[theirs[1]:]
+        if after and kept and not kept.endswith(("\n", "\r")):
+            kept += "\n"
+        template_text = template_text[:theirs[0]] + kept + after
     return template_text
 
 
