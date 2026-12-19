@@ -19,7 +19,7 @@ This repository is the Triforce template source. The lifecycle in `AGENTS.md` (s
 
 ## Worker changes
 
-Larger changes are split by the Planner into PR-sized GitHub issues in this repository, each with its acceptance criteria. An issue's body is its spec: there is no `specs/` folder and no board here, so `scripts/triforce next`, `start` and `status` do not apply. The Owner names the issue ("work on #12").
+Larger changes are split by the Planner into PR-sized GitHub issues in this repository, each with its acceptance criteria and an Edge cases section: the inputs and situations the Reviewer is likely to probe, each with its expected behaviour and criterion. An issue's body is its spec: there is no `specs/` folder and no board here, so `scripts/triforce next`, `start` and `status` do not apply. The Owner names the issue ("work on #12").
 
 Worker:
 1. Read the issue and its parent issue (named on its `Parent:` line), and this file. If it says `Blocked by #<n>` and that issue is open, stop and say so.
