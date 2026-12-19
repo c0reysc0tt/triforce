@@ -321,6 +321,7 @@ class Policy(unittest.TestCase):
         self.assertIn("ubuntu-latest", workflow)
         self.assertIn("macos-latest", workflow)
         self.assertIn("3.9", workflow)
+        self.assertIn("3.10", workflow)
         self.assertIn("shellcheck", workflow)
         self.assertIn("pyflakes", workflow)
 

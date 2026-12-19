@@ -1,7 +1,7 @@
 # Template-only checks. scripts/init-project deletes this file. upgrade does not ship it.
-# Python 3.9 is the lowest version the scripts support. If a runner cannot provide 3.9,
-# actions/setup-python should use the lowest version it can, and that substitution belongs
-# in this comment.
+# Python 3.9 is the lowest version the scripts support. actions/setup-python cannot
+# provide 3.9 on ubuntu-latest (Ubuntu 26.04), so the Linux job uses 3.10, the lowest
+# version that runner can install. macOS still runs 3.9.
 name: Template checks
 
 on:
@@ -17,14 +17,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.10"
+          - os: macos-latest
+            python-version: "3.9"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.9"
+          python-version: ${{ matrix.python-version }}
 
       - name: Install checkers
         run: |
