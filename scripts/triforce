@@ -82,6 +82,8 @@ UPGRADE_FILES = (
 )
 # AGENTS.md takes the template's text but keeps the project's own copy of these tables.
 AGENTS_KEPT_TABLES = ("## Tool Bindings", "## Project Commands")
+# The project's whole Project Rules section is kept, from its heading to the next ## heading.
+AGENTS_KEPT_SECTION = "## Project Rules"
 # Files every project changes; upgrade reports a difference instead of overwriting them.
 UPGRADE_COMPARE = (".github/workflows/ci.yml",)
 
@@ -566,13 +568,63 @@ def cmd_setup_board(title: str) -> int:
     return 0
 
 
+def line_body(line: str) -> str:
+    """A line without its original ending (`\\n`, `\\r\\n` or `\\r`)."""
+    if line.endswith("\r\n"):
+        return line[:-2]
+    if line.endswith("\n") or line.endswith("\r"):
+        return line[:-1]
+    return line
+
+
+def fence_opener(body: str) -> tuple[str, int] | None:
+    match = re.match(r" {0,3}(`{3,}|~{3,})", body)
+    if not match:
+        return None
+    marker = match.group(1)
+    return marker[0], len(marker)
+
+
+def closes_fence(body: str, fence: tuple[str, int]) -> bool:
+    char, length = fence
+    return re.fullmatch(rf" {{0,3}}{re.escape(char)}{{{length},}}[ \t]*", body) is not None
+
+
+def level2_headings(text: str) -> list[tuple[int, str]]:
+    """Offsets and texts of real level-2 ATX headings, skipping fenced examples."""
+    headings: list[tuple[int, str]] = []
+    offset = 0
+    fence: tuple[str, int] | None = None
+    for line in text.splitlines(keepends=True):
+        body = line_body(line)
+        if fence is None:
+            opener = fence_opener(body)
+            if opener:
+                fence = opener
+            else:
+                stripped = body.lstrip(" ")
+                if len(body) - len(stripped) <= 3 and stripped.startswith("## ") and not stripped.startswith("###"):
+                    headings.append((offset, stripped.rstrip()))
+        elif closes_fence(body, fence):
+            fence = None
+        offset += len(line)
+    return headings
+
+
+def heading_start(text: str, heading: str) -> int | None:
+    """Index of a level-2 heading at the start of a line, or None."""
+    for offset, found in level2_headings(text):
+        if found == heading:
+            return offset
+    return None
+
+
 def table_span(text: str, heading: str) -> tuple[int, int] | None:
     """Character span of the first Markdown table under a level-2 heading."""
-    start = text.find(heading + "\n")
-    if start < 0:
+    span = section_span(text, heading)
+    if span is None:
         return None
-    end_section = text.find("\n## ", start + len(heading))
-    end_section = len(text) if end_section < 0 else end_section + 1
+    start, end_section = span
     offset = start
     span_start = span_end = None
     for line in text[start:end_section].splitlines(keepends=True):
@@ -586,11 +638,30 @@ def table_span(text: str, heading: str) -> tuple[int, int] | None:
     return None if span_start is None else (span_start, span_end)
 
 
+def section_span(text: str, heading: str) -> tuple[int, int] | None:
+    """Character span of a level-2 section, from its heading to the next ## heading."""
+    start = heading_start(text, heading)
+    if start is None:
+        return None
+    for offset, _found in level2_headings(text):
+        if offset > start:
+            return (start, offset)
+    return (start, len(text))
+
+
 def merge_agents(template_text: str, project_text: str) -> str:
     for heading in AGENTS_KEPT_TABLES:
         theirs, ours = table_span(template_text, heading), table_span(project_text, heading)
         if theirs and ours:
             template_text = template_text[:theirs[0]] + project_text[ours[0]:ours[1]] + template_text[theirs[1]:]
+    theirs = section_span(template_text, AGENTS_KEPT_SECTION)
+    ours = section_span(project_text, AGENTS_KEPT_SECTION)
+    if theirs and ours:
+        kept = project_text[ours[0]:ours[1]]
+        after = template_text[theirs[1]:]
+        if after and kept and not kept.endswith(("\n", "\r")):
+            kept += "\n"
+        template_text = template_text[:theirs[0]] + kept + after
     return template_text
 
 
@@ -686,10 +757,10 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
             copy_file(clone / name, path / name, path)
         agents_template, agents_project = clone / "AGENTS.md", path / "AGENTS.md"
         if agents_template.is_file():
-            merged = agents_template.read_text(encoding="utf-8")
+            merged = agents_template.read_bytes().decode("utf-8")
             if agents_project.is_file():
-                merged = merge_agents(merged, agents_project.read_text(encoding="utf-8"))
-            agents_project.write_text(merged, encoding="utf-8")
+                merged = merge_agents(merged, agents_project.read_bytes().decode("utf-8"))
+            agents_project.write_bytes(merged.encode("utf-8"))
         config_path = path / CONFIG
         try:
             config = json.loads(config_path.read_text())
@@ -731,8 +802,8 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
     lines = [f"Brings the Triforce template's shared files up to {source}@{sha}.", "",
              "Changed:", *[f"- `{name}`" for name in changed], "",
              "`AGENTS.md` takes the template's text with this project's Tool Bindings and Project Commands "
-             "tables kept. Files the template no longer ships are not deleted. Running upgrade again while "
-             "this is open adds the template's newer files here as another commit."]
+             "tables and its Project Rules section kept. Files the template no longer ships are not deleted. "
+             "Running upgrade again while this is open adds the template's newer files here as another commit."]
     if differs:
         lines += ["", "Differs from the template, not changed (compare by hand):",
                   *[f"- [`{name}`](https://github.com/{source}/blob/{sha}/{name})" for name in differs]]
