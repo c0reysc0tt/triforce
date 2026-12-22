@@ -801,6 +801,40 @@ class Upgrade(TriforceTestCase):
         self.assertIn("echo lint-ran", merged)
         self.assertNotIn("| Format check | _not set_ |", merged)
 
+    def test_legacy_tool_bindings_gain_role_file_column(self) -> None:
+        template_agents = TEMPLATE_AGENTS.replace(
+            "| Role | Tool |\n| --- | --- |\n| Worker | DefaultTool |\n",
+            "| Role | Tool | Role file | Role profile | Spec gate hook |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| Planner | Claude Code | `.agents/roles/planner.md` | `.claude/agents/tpo.md` | `.claude/settings.json` |\n"
+            "| Worker | OpenCode | `.agents/roles/worker.md` | `.opencode/agents/worker.md` | `.opencode/plugins/spec-gate.js` |\n"
+            "| Reviewer | Codex | `.agents/roles/reviewer.md` | `.codex/agents/reviewer.toml` | `.codex/hooks.json` |\n",
+        )
+        (self.template / "AGENTS.md").write_text(template_agents)
+        commit_all(self.template, "template with role file column")
+        legacy = (
+            "## Tool Bindings\n"
+            "| Role | Tool | Role profile | Spec gate hook |\n"
+            "| --- | --- | --- | --- |\n"
+            "| Planner | Claude Code | `.claude/agents/tpo.md` | `.claude/settings.json` |\n"
+            "| Worker | MyTool | `.custom/worker.md` | `.custom/gate.js` |\n"
+            "| Reviewer | Codex | `.codex/agents/reviewer.toml` | `.codex/hooks.json` |\n"
+        )
+        agents = (self.repo / "AGENTS.md").read_text().replace(
+            "## Tool Bindings\n| Role | Tool |\n| --- | --- |\n| Worker | MyTool |\n",
+            legacy,
+        )
+        (self.repo / "AGENTS.md").write_text(agents)
+        commit_all(self.repo, "legacy tool bindings")
+        git(self.repo, "push", "-q")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        merged = self.branch_file("AGENTS.md")
+        self.assertIn("| Role | Tool | Role file | Role profile | Spec gate hook |", merged)
+        self.assertIn("| Worker | MyTool | `.agents/roles/worker.md` | `.custom/worker.md` | `.custom/gate.js` |", merged)
+        self.assertNotIn("| Role | Tool | Role profile | Spec gate hook |", merged)
+        self.assertNotIn("| Worker | OpenCode |", merged)
+
     def branch_bytes(self, name: str) -> bytes:
         result = subprocess.run(
             ["git", "show", f"origin/{UPGRADE}:{name}"],

@@ -34,7 +34,7 @@ Welcome to <project>. Which role should I take in this session?
 4. Advisor: no role. I answer questions and give advice, and don't change the project.
 ```
 
-A non-interactive run (no one to answer, for example a scripted or headless session) whose prompt names no role takes the Advisor role and says so, instead of waiting for an answer.
+A non-interactive run (no one to answer, for example a scripted or headless session) first applies the clear-role rule above. If the role is still not clear, it takes the Advisor role and says so, instead of waiting for an answer. A headless "next issue" takes the Worker role; a headless "hi" takes Advisor.
 
 The role holds for the session until the Owner switches it ("switch to Reviewer"). After switching to Reviewer, if this session wrote code for a pull request, refuse to review that pull request: the Reviewer must not be the session that wrote the code.
 

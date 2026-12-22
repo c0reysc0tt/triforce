@@ -650,11 +650,104 @@ def section_span(text: str, heading: str) -> tuple[int, int] | None:
     return (start, len(text))
 
 
+def split_table_row(line: str) -> list[str]:
+    body = line.strip()
+    if body.startswith("|"):
+        body = body[1:]
+    if body.endswith("|"):
+        body = body[:-1]
+    return [cell.strip() for cell in body.split("|")]
+
+
+def is_separator_row(cells: list[str]) -> bool:
+    return bool(cells) and all(re.fullmatch(r":?-+:?", cell.replace(" ", "")) for cell in cells)
+
+
+def parse_md_table(text: str) -> tuple[list[str], list[list[str]]] | None:
+    lines = [line for line in text.splitlines() if line.startswith("|")]
+    if len(lines) < 2:
+        return None
+    header = split_table_row(lines[0])
+    rows = []
+    for line in lines[1:]:
+        cells = split_table_row(line)
+        if not is_separator_row(cells):
+            rows.append(cells)
+    return header, rows
+
+
+def format_md_table(header: list[str], rows: list[list[str]], newline: str) -> str:
+    def fmt(cells: list[str]) -> str:
+        return "| " + " | ".join(cells) + " |" + newline
+
+    text = fmt(header) + fmt(["---"] * len(header))
+    for row in rows:
+        padded = list(row) + [""] * (len(header) - len(row))
+        text += fmt(padded[:len(header)])
+    return text
+
+
+def row_map(header: list[str], row: list[str]) -> dict[str, str]:
+    return {header[i]: row[i] if i < len(row) else "" for i in range(len(header))}
+
+
+def migrate_tool_bindings(template_table: str, project_table: str) -> str:
+    """Keep a project's Tool Bindings values, adding the template's Role file column when needed."""
+    parsed_template, parsed_project = parse_md_table(template_table), parse_md_table(project_table)
+    if not parsed_template or not parsed_project:
+        return project_table
+    template_header, template_rows = parsed_template
+    project_header, project_rows = parsed_project
+    if "Role file" not in template_header or "Role file" in project_header:
+        return project_table
+    extra = [column for column in project_header if column not in template_header]
+    header = template_header + extra
+    project_by_role = {}
+    for row in project_rows:
+        mapped = row_map(project_header, row)
+        role = mapped.get("Role", "").strip()
+        if role:
+            project_by_role[role.lower()] = mapped
+    template_by_role = {}
+    for row in template_rows:
+        mapped = row_map(template_header, row)
+        role = mapped.get("Role", "").strip()
+        if role:
+            template_by_role[role.lower()] = mapped
+    order = []
+    for source in (project_rows, template_rows):
+        source_header = project_header if source is project_rows else template_header
+        for row in source:
+            role = row_map(source_header, row).get("Role", "").strip()
+            if role and role.lower() not in order:
+                order.append(role.lower())
+    out_rows = []
+    for key in order:
+        project, template = project_by_role.get(key, {}), template_by_role.get(key, {})
+        cells = []
+        for column in header:
+            if column == "Role file":
+                cells.append(template.get("Role file") or project.get("Role file")
+                             or (f"`.agents/roles/{key}.md`" if key in {"planner", "worker", "reviewer"} else ""))
+            elif project.get(column):
+                cells.append(project[column])
+            else:
+                cells.append(template.get(column, ""))
+        if project.get("Role") and "Role" in header:
+            cells[header.index("Role")] = project["Role"]
+        out_rows.append(cells)
+    newline = "\r\n" if "\r\n" in project_table else "\n"
+    return format_md_table(header, out_rows, newline)
+
+
 def merge_agents(template_text: str, project_text: str) -> str:
     for heading in AGENTS_KEPT_TABLES:
         theirs, ours = table_span(template_text, heading), table_span(project_text, heading)
         if theirs and ours:
-            template_text = template_text[:theirs[0]] + project_text[ours[0]:ours[1]] + template_text[theirs[1]:]
+            kept = project_text[ours[0]:ours[1]]
+            if heading == "## Tool Bindings":
+                kept = migrate_tool_bindings(template_text[theirs[0]:theirs[1]], kept)
+            template_text = template_text[:theirs[0]] + kept + template_text[theirs[1]:]
     theirs = section_span(template_text, AGENTS_KEPT_SECTION)
     ours = section_span(project_text, AGENTS_KEPT_SECTION)
     if theirs and ours:

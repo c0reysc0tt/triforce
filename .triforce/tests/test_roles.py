@@ -94,13 +94,46 @@ class Roles(unittest.TestCase):
         self.assertTrue(any(REMINDER in command for command in session_start_commands(path)))
         self.assertTrue(any("check-spec-gate.py" in command for command in pre_tool_use_commands(path)))
 
-    def test_upgrade_ships_role_files(self) -> None:
+    def load_triforce(self):
         import importlib.machinery
         import importlib.util
         loader = importlib.machinery.SourceFileLoader("triforce_script", str(ROOT / "scripts" / "triforce"))
         module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
         loader.exec_module(module)
-        self.assertIn(".agents/roles/", module.UPGRADE_FILES)
+        return module
+
+    def test_upgrade_ships_role_files(self) -> None:
+        self.assertIn(".agents/roles/", self.load_triforce().UPGRADE_FILES)
+
+    def test_upgrade_migrates_legacy_tool_bindings(self) -> None:
+        tri = self.load_triforce()
+        template = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        legacy = template.replace(
+            "| Role | Tool | Role file | Role profile | Spec gate hook |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| Planner | Claude Code | `.agents/roles/planner.md` | `.claude/agents/tpo.md` | `.claude/settings.json` |\n"
+            "| Worker | OpenCode | `.agents/roles/worker.md` | `.opencode/agents/worker.md` | `.opencode/plugins/spec-gate.js` |\n"
+            "| Reviewer | Codex | `.agents/roles/reviewer.md` | `.codex/agents/reviewer.toml` | `.codex/hooks.json` |\n",
+            "| Role | Tool | Role profile | Spec gate hook |\n"
+            "| --- | --- | --- | --- |\n"
+            "| Planner | Claude Code | `.claude/agents/tpo.md` | `.claude/settings.json` |\n"
+            "| Worker | MyTool | `.custom/worker.md` | `.custom/gate.js` |\n"
+            "| Reviewer | Codex | `.codex/agents/reviewer.toml` | `.codex/hooks.json` |\n",
+        )
+        merged = tri.merge_agents(template, legacy)
+        self.assertIn("| Role | Tool | Role file | Role profile | Spec gate hook |", merged)
+        self.assertIn("| Worker | MyTool | `.agents/roles/worker.md` | `.custom/worker.md` | `.custom/gate.js` |", merged)
+        self.assertIn("| Planner | Claude Code | `.agents/roles/planner.md` | `.claude/agents/tpo.md` | `.claude/settings.json` |", merged)
+        self.assertNotIn("| Role | Tool | Role profile | Spec gate hook |", merged)
+        self.assertIn("This table lists the suggested tool for each role, the role file", merged)
+
+    def test_upgrade_keeps_existing_role_file_column(self) -> None:
+        tri = self.load_triforce()
+        template = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        project = template.replace("`.agents/roles/worker.md`", "`.agents/roles/custom-worker.md`")
+        merged = tri.merge_agents(template, project)
+        self.assertIn("`.agents/roles/custom-worker.md`", merged)
+        self.assertNotIn("| Worker | OpenCode | `.agents/roles/worker.md` |", merged)
 
     def test_agents_choosing_a_role(self) -> None:
         text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
@@ -115,6 +148,10 @@ class Roles(unittest.TestCase):
         self.assertIn("`.agents/roles/planner.md`", text)
         self.assertIn("subagent", text)
         self.assertIn("non-interactive", text)
+        self.assertIn("If the role is still not clear, it takes the Advisor role", text)
+        self.assertIn('A headless "next issue" takes the Worker role', text)
+        self.assertIn('a headless "hi" takes Advisor', text)
+        self.assertNotIn("whose prompt names no role takes the Advisor role", text)
         self.assertIn("fix the login bug", text)
         self.assertIn("refuse to review that pull request", text)
         self.assertIn("declines and offers to switch roles", text)
