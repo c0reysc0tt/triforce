@@ -420,6 +420,9 @@ class Upgrade(TriforceTestCase):
         files = {
             "scripts/triforce": "new script\n",
             ".codex/agents/reviewer.toml": "reviewer v2\n",
+            ".agents/roles/planner.md": "planner v2\n",
+            ".agents/roles/worker.md": "worker v2\n",
+            ".agents/roles/reviewer.md": "reviewer role v2\n",
             ".agents/skills/spec-workflow/SKILL.md": "skill v2\n",
             ".github/workflows/ci.yml": "template ci\n",
             ".github/workflows/template-checks.yml": "template checks\n",
@@ -457,6 +460,9 @@ class Upgrade(TriforceTestCase):
         self.assertIn("pull/99", result.stdout)
         self.assertEqual(self.branch_file("scripts/triforce"), "new script")
         self.assertEqual(self.branch_file(".codex/agents/reviewer.toml"), "reviewer v2")
+        self.assertEqual(self.branch_file(".agents/roles/planner.md"), "planner v2")
+        self.assertEqual(self.branch_file(".agents/roles/worker.md"), "worker v2")
+        self.assertEqual(self.branch_file(".agents/roles/reviewer.md"), "reviewer role v2")
         self.assertEqual(self.branch_file(".claude/skills/spec-workflow"), "../../.agents/skills/spec-workflow")
         self.assertEqual(self.branch_file("docs/README.md"), "project notes")
         self.assertEqual(self.branch_file(".github/workflows/ci.yml"), "project ci")
@@ -690,7 +696,9 @@ class Upgrade(TriforceTestCase):
         self.assertEqual((path / "opencode.jsonc").read_text(), "mine\n")
 
     def test_up_to_date(self) -> None:
-        for name in ("scripts/triforce", ".codex/agents/reviewer.toml", ".agents/skills/spec-workflow/SKILL.md"):
+        for name in ("scripts/triforce", ".codex/agents/reviewer.toml",
+                     ".agents/roles/planner.md", ".agents/roles/worker.md",
+                     ".agents/roles/reviewer.md", ".agents/skills/spec-workflow/SKILL.md"):
             (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / name).write_text((self.template / name).read_text())
         (self.repo / ".claude" / "skills").mkdir(parents=True)

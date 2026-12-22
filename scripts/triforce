@@ -67,6 +67,7 @@ LIST_LIMIT = 10000  # gh cuts lists short (30 by default); the board holds every
 UPGRADE_BRANCH = "triforce/upgrade"
 # Files a project takes from the template unchanged. A path ending in / covers every file under it.
 UPGRADE_FILES = (
+    ".agents/roles/",
     ".agents/skills/spec-workflow/",
     ".claude/agents/tpo.md",
     ".claude/settings.json",
