@@ -821,7 +821,7 @@ class Upgrade(TriforceTestCase):
             "| Role | Tool | Role profile | Spec gate hook |\n"
             "| --- | --- | --- | --- |\n"
             "| Planner | Claude Code | `.claude/agents/tpo.md` | `.claude/settings.json` |\n"
-            "| Worker | MyTool | `.custom/worker.md` | `.custom/gate.js` |\n"
+            "| Worker | Cursor | `.custom/worker.md` | `.custom/gate.js` |\n"
             "| Reviewer | Codex | `.codex/agents/reviewer.toml` | `.codex/hooks.json` |\n"
         )
         agents = (self.repo / "AGENTS.md").read_text().replace(
@@ -835,7 +835,7 @@ class Upgrade(TriforceTestCase):
         self.assertOk(result)
         merged = self.branch_file("AGENTS.md")
         self.assertIn("| Role | Tool | Role file | Role profile | Spec gate hook |", merged)
-        self.assertIn("| Worker | MyTool | `.agents/roles/worker.md` | `.custom/worker.md` | `.custom/gate.js` |", merged)
+        self.assertIn("| Worker | Cursor | `.agents/roles/worker.md` | `.custom/worker.md` | `.custom/gate.js` |", merged)
         self.assertNotIn("| Role | Tool | Role profile | Spec gate hook |", merged)
         self.assertNotIn("| Worker | OpenCode |", merged)
 

@@ -688,66 +688,74 @@ def format_md_table(header: list[str], rows: list[list[str]], newline: str) -> s
     return text
 
 
-def row_map(header: list[str], row: list[str]) -> dict[str, str]:
-    return {header[i]: row[i] if i < len(row) else "" for i in range(len(header))}
+def column_index(header: list[str]) -> dict[str, int]:
+    """Map header text, ignoring case, to the first matching column."""
+    found: dict[str, int] = {}
+    for index, name in enumerate(header):
+        key = name.strip().lower()
+        if key not in found:
+            found[key] = index
+    return found
 
 
-def migrate_tool_bindings(template_table: str, project_table: str) -> str:
-    """Keep a project's Tool Bindings values, adding the template's Role file column when needed."""
+def row_key(row: list[str]) -> str:
+    return row[0].strip().lower() if row else ""
+
+
+def cell_value(row: list[str], index: int | None) -> str:
+    if index is None or index >= len(row):
+        return ""
+    return row[index]
+
+
+def merge_kept_table(template_table: str, project_table: str) -> str:
+    """Keep a project's table, or rebuild it on the template header when the headers differ."""
     parsed_template, parsed_project = parse_md_table(template_table), parse_md_table(project_table)
     if not parsed_template or not parsed_project:
         return project_table
     template_header, template_rows = parsed_template
     project_header, project_rows = parsed_project
-    if "Role file" not in template_header or "Role file" in project_header:
+    if template_header == project_header:
         return project_table
-    extra = [column for column in project_header if column not in template_header]
-    header = template_header + extra
-    project_by_role = {}
+    project_cols = column_index(project_header)
+    project_by_key: dict[str, list[str]] = {}
     for row in project_rows:
-        mapped = row_map(project_header, row)
-        role = mapped.get("Role", "").strip()
-        if role:
-            project_by_role[role.lower()] = mapped
-    template_by_role = {}
-    for row in template_rows:
-        mapped = row_map(template_header, row)
-        role = mapped.get("Role", "").strip()
-        if role:
-            template_by_role[role.lower()] = mapped
-    order = []
-    for source in (project_rows, template_rows):
-        source_header = project_header if source is project_rows else template_header
-        for row in source:
-            role = row_map(source_header, row).get("Role", "").strip()
-            if role and role.lower() not in order:
-                order.append(role.lower())
+        key = row_key(row)
+        if key and key not in project_by_key:
+            project_by_key[key] = row
+    template_keys = {row_key(row) for row in template_rows if row_key(row)}
     out_rows = []
-    for key in order:
-        project, template = project_by_role.get(key, {}), template_by_role.get(key, {})
+    for template_row in template_rows:
+        key = row_key(template_row)
+        project_row = project_by_key.get(key) if key else None
         cells = []
-        for column in header:
-            if column == "Role file":
-                cells.append(template.get("Role file") or project.get("Role file")
-                             or (f"`.agents/roles/{key}.md`" if key in {"planner", "worker", "reviewer"} else ""))
-            elif project.get(column):
-                cells.append(project[column])
+        for index, column in enumerate(template_header):
+            project_col = project_cols.get(column.strip().lower())
+            if project_row is not None and project_col is not None:
+                cells.append(cell_value(project_row, project_col))
             else:
-                cells.append(template.get(column, ""))
-        if project.get("Role") and "Role" in header:
-            cells[header.index("Role")] = project["Role"]
+                cells.append(cell_value(template_row, index))
+        out_rows.append(cells)
+    matched = set()
+    for project_row in project_rows:
+        key = row_key(project_row)
+        if key and key in template_keys and key not in matched:
+            matched.add(key)
+            continue
+        cells = []
+        for column in template_header:
+            project_col = project_cols.get(column.strip().lower())
+            cells.append(cell_value(project_row, project_col) if project_col is not None else "")
         out_rows.append(cells)
     newline = "\r\n" if "\r\n" in project_table else "\n"
-    return format_md_table(header, out_rows, newline)
+    return format_md_table(template_header, out_rows, newline)
 
 
 def merge_agents(template_text: str, project_text: str) -> str:
     for heading in AGENTS_KEPT_TABLES:
         theirs, ours = table_span(template_text, heading), table_span(project_text, heading)
         if theirs and ours:
-            kept = project_text[ours[0]:ours[1]]
-            if heading == "## Tool Bindings":
-                kept = migrate_tool_bindings(template_text[theirs[0]:theirs[1]], kept)
+            kept = merge_kept_table(template_text[theirs[0]:theirs[1]], project_text[ours[0]:ours[1]])
             template_text = template_text[:theirs[0]] + kept + template_text[theirs[1]:]
     theirs = section_span(template_text, AGENTS_KEPT_SECTION)
     ours = section_span(project_text, AGENTS_KEPT_SECTION)

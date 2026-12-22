@@ -117,12 +117,12 @@ class Roles(unittest.TestCase):
             "| Role | Tool | Role profile | Spec gate hook |\n"
             "| --- | --- | --- | --- |\n"
             "| Planner | Claude Code | `.claude/agents/tpo.md` | `.claude/settings.json` |\n"
-            "| Worker | MyTool | `.custom/worker.md` | `.custom/gate.js` |\n"
+            "| Worker | Cursor | `.custom/worker.md` | `.custom/gate.js` |\n"
             "| Reviewer | Codex | `.codex/agents/reviewer.toml` | `.codex/hooks.json` |\n",
         )
         merged = tri.merge_agents(template, legacy)
         self.assertIn("| Role | Tool | Role file | Role profile | Spec gate hook |", merged)
-        self.assertIn("| Worker | MyTool | `.agents/roles/worker.md` | `.custom/worker.md` | `.custom/gate.js` |", merged)
+        self.assertIn("| Worker | Cursor | `.agents/roles/worker.md` | `.custom/worker.md` | `.custom/gate.js` |", merged)
         self.assertIn("| Planner | Claude Code | `.agents/roles/planner.md` | `.claude/agents/tpo.md` | `.claude/settings.json` |", merged)
         self.assertNotIn("| Role | Tool | Role profile | Spec gate hook |", merged)
         self.assertIn("This table lists the suggested tool for each role, the role file", merged)
@@ -134,6 +134,108 @@ class Roles(unittest.TestCase):
         merged = tri.merge_agents(template, project)
         self.assertIn("`.agents/roles/custom-worker.md`", merged)
         self.assertNotIn("| Worker | OpenCode | `.agents/roles/worker.md` |", merged)
+
+    def test_kept_table_same_header_is_unchanged(self) -> None:
+        tri = self.load_triforce()
+        template = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        project = template.replace("| Worker | OpenCode |", "| Worker | Cursor |")
+        merged = tri.merge_agents(template, project)
+        self.assertIn("| Worker | Cursor | `.agents/roles/worker.md` |", merged)
+        self.assertNotIn("| Worker | OpenCode |", merged)
+
+    def test_kept_table_matches_columns_ignoring_case(self) -> None:
+        tri = self.load_triforce()
+        template = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        legacy = template.replace(
+            "| Role | Tool | Role file | Role profile | Spec gate hook |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| Planner | Claude Code | `.agents/roles/planner.md` | `.claude/agents/tpo.md` | `.claude/settings.json` |\n"
+            "| Worker | OpenCode | `.agents/roles/worker.md` | `.opencode/agents/worker.md` | `.opencode/plugins/spec-gate.js` |\n"
+            "| Reviewer | Codex | `.agents/roles/reviewer.md` | `.codex/agents/reviewer.toml` | `.codex/hooks.json` |\n",
+            "| role | tool | role profile | spec gate hook |\n"
+            "| --- | --- | --- | --- |\n"
+            "| Planner | Claude Code | `.claude/agents/tpo.md` | `.claude/settings.json` |\n"
+            "| Worker | Cursor | `.custom/worker.md` | `.custom/gate.js` |\n"
+            "| Reviewer | Codex | `.codex/agents/reviewer.toml` | `.codex/hooks.json` |\n",
+        )
+        merged = tri.merge_agents(template, legacy)
+        self.assertIn("| Role | Tool | Role file | Role profile | Spec gate hook |", merged)
+        self.assertIn("| Worker | Cursor | `.agents/roles/worker.md` | `.custom/worker.md` | `.custom/gate.js` |", merged)
+        self.assertNotIn("| Worker | OpenCode |", merged)
+        self.assertNotIn("| role | tool |", merged)
+
+    def test_kept_table_keeps_blank_project_cells(self) -> None:
+        tri = self.load_triforce()
+        template = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        legacy = template.replace(
+            "| Role | Tool | Role file | Role profile | Spec gate hook |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| Planner | Claude Code | `.agents/roles/planner.md` | `.claude/agents/tpo.md` | `.claude/settings.json` |\n"
+            "| Worker | OpenCode | `.agents/roles/worker.md` | `.opencode/agents/worker.md` | `.opencode/plugins/spec-gate.js` |\n"
+            "| Reviewer | Codex | `.agents/roles/reviewer.md` | `.codex/agents/reviewer.toml` | `.codex/hooks.json` |\n",
+            "| Role | Tool | Role profile | Spec gate hook |\n"
+            "| --- | --- | --- | --- |\n"
+            "| Planner | Claude Code | `.claude/agents/tpo.md` | `.claude/settings.json` |\n"
+            "| Worker |  | `.custom/worker.md` | `.custom/gate.js` |\n"
+            "| Reviewer | Codex | `.codex/agents/reviewer.toml` | `.codex/hooks.json` |\n",
+        )
+        merged = tri.merge_agents(template, legacy)
+        self.assertIn("| Worker |  | `.agents/roles/worker.md` | `.custom/worker.md` | `.custom/gate.js` |", merged)
+        self.assertNotIn("| Worker | OpenCode |", merged)
+
+    def test_kept_table_uses_template_row_order(self) -> None:
+        tri = self.load_triforce()
+        template = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        legacy = template.replace(
+            "| Role | Tool | Role file | Role profile | Spec gate hook |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| Planner | Claude Code | `.agents/roles/planner.md` | `.claude/agents/tpo.md` | `.claude/settings.json` |\n"
+            "| Worker | OpenCode | `.agents/roles/worker.md` | `.opencode/agents/worker.md` | `.opencode/plugins/spec-gate.js` |\n"
+            "| Reviewer | Codex | `.agents/roles/reviewer.md` | `.codex/agents/reviewer.toml` | `.codex/hooks.json` |\n",
+            "| Role | Tool | Role file | Role profile | Spec gate hook | Notes |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
+            "| Reviewer | Codex | `.agents/roles/reviewer.md` | `.codex/agents/reviewer.toml` | `.codex/hooks.json` | keep |\n"
+            "| Worker | Cursor | `.agents/roles/custom-worker.md` | `.custom/worker.md` | `.custom/gate.js` | keep |\n"
+            "| Planner | Claude Code | `.agents/roles/planner.md` | `.claude/agents/tpo.md` | `.claude/settings.json` | keep |\n"
+            "| Advisor | none | `.agents/roles/advisor.md` |  |  | extra |\n",
+        )
+        merged = tri.merge_agents(template, legacy)
+        planner = merged.index("| Planner | Claude Code | `.agents/roles/planner.md` |")
+        worker = merged.index("| Worker | Cursor | `.agents/roles/custom-worker.md` | `.custom/worker.md` |")
+        reviewer = merged.index("| Reviewer | Codex | `.agents/roles/reviewer.md` |")
+        advisor = merged.index("| Advisor | none | `.agents/roles/advisor.md` |  |  |")
+        self.assertLess(planner, worker)
+        self.assertLess(worker, reviewer)
+        self.assertLess(reviewer, advisor)
+        self.assertNotIn("| Notes |", merged)
+        self.assertNotIn("| Advisor | none | `.agents/roles/advisor.md` |  |  | extra |", merged)
+
+    def test_project_commands_rebuild_when_header_differs(self) -> None:
+        tri = self.load_triforce()
+        template = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        project = template.replace(
+            "| Purpose | Command |\n"
+            "| --- | --- |\n"
+            "| Install / setup | _not set_ |\n"
+            "| Format check | _not set_ |\n"
+            "| Lint (fast) | _not set_ |\n"
+            "| Unit tests (fast) | _not set_ |\n"
+            "| Full test suite | _not set_ |\n"
+            "| Build / run | _not set_ |\n",
+            "| purpose | command | notes |\n"
+            "| --- | --- | --- |\n"
+            "| Lint (fast) | `echo lint-ran` | keep |\n"
+            "| Format check |  | keep |\n"
+            "| Custom step | `echo custom` | keep |\n",
+        )
+        merged = tri.merge_agents(template, project)
+        self.assertIn("| Purpose | Command |", merged)
+        self.assertIn("| Lint (fast) | `echo lint-ran` |", merged)
+        self.assertIn("| Format check |  |", merged)
+        self.assertIn("| Install / setup | _not set_ |", merged)
+        self.assertIn("| Custom step | `echo custom` |", merged)
+        self.assertNotIn("| purpose | command | notes |", merged)
+        self.assertLess(merged.index("| Install / setup | _not set_ |"), merged.index("| Custom step | `echo custom` |"))
 
     def test_agents_choosing_a_role(self) -> None:
         text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
@@ -150,6 +252,7 @@ class Roles(unittest.TestCase):
         self.assertIn("non-interactive", text)
         self.assertIn("If the role is still not clear, it takes the Advisor role", text)
         self.assertIn('A headless "next issue" takes the Worker role', text)
+        self.assertIn('a headless "review PR 12" takes the Reviewer role', text)
         self.assertIn('a headless "hi" takes Advisor', text)
         self.assertNotIn("whose prompt names no role takes the Advisor role", text)
         self.assertIn("fix the login bug", text)
