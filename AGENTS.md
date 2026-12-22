@@ -68,7 +68,7 @@ Every handoff is an issue number, a PR number, a board status, a label or a comm
 | --- | --- | --- |
 | Spec | Planner with Owner | `specs/<slug>/` with numbered criteria (`R1`, `R2`, …), approved phase by phase, pushed to the default branch |
 | Track | Planner | One issue per PR-sized slice, then `scripts/triforce status <n> Ready` |
-| Pick | Worker | `scripts/triforce next`, then `scripts/triforce start <n>`, which claims the issue and creates its worktree at `../<repo>.worktrees/feat/<n>-<slug>` |
+| Pick | Worker | `scripts/triforce next` (the first Ready, unblocked issue in board order: the Owner sets priority by dragging cards), then `scripts/triforce start <n>`, which claims the issue and creates its worktree at `../<repo>.worktrees/feat/<n>-<slug>` |
 | Build | Worker | Implement in that worktree; `scripts/triforce check fast` before each commit |
 | Open | Worker | Push, open a PR that closes the issue and checks off its criteria, `scripts/triforce status <n> "In Review"`, then `scripts/triforce ci <pr>` |
 | Review | Reviewer | `scripts/triforce review <pr> --verdict approve\|changes --sha <head> --body-file …` |

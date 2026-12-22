@@ -147,7 +147,11 @@ class Next(TriforceTestCase):
             "6": {"state": "OPEN", "body": "Spec: specs/widget/"},
         })
 
-    def test_skips_blocked_and_picks_oldest(self) -> None:
+    def test_follows_board_order_not_issue_number(self) -> None:
+        self.state["items"] = [item(6, "Ready"), item(4, "Ready")]
+        self.assertEqual(self.run_tri("next").stdout.strip(), "6")
+
+    def test_skips_blocked_and_picks_first_on_board(self) -> None:
         result = self.run_tri("next")
         self.assertOk(result)
         self.assertEqual(result.stdout.strip(), "4")

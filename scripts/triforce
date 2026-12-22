@@ -245,13 +245,14 @@ def cmd_next() -> int:
     board = load_board()
     prefix = issue_url_prefix(repo_slug())
     items = gh_json("project", "item-list", *board_args(board), "--format", "json", "--limit", str(LIST_LIMIT))["items"]
-    ready = sorted(
+    # Board order: the Owner sets priority by dragging cards; item-list returns them in that order.
+    ready = [
         item["content"]["number"]
         for item in items
         if (item.get("content") or {}).get("type") == "Issue"
         and str(item["content"].get("url", "")).lower().startswith(prefix)
         and str(item.get("status", "")).lower() == "ready"
-    )
+    ]
     for number in ready:
         issue = gh_json("issue", "view", str(number), "--json", "state,body")
         if issue.get("state") != "OPEN":
