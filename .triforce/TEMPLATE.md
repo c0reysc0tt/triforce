@@ -35,7 +35,7 @@ The Owner merges. After each merge the Planner updates `main`, ticks the slice i
 
 ## Template checks
 
-CI runs these in `.github/workflows/template-checks.yml` on Linux and macOS. The scripts support Python 3.9; macOS uses 3.9, and Linux uses 3.10 because `actions/setup-python` cannot provide 3.9 on `ubuntu-latest`.
+CI runs these in `.github/workflows/template-checks.yml` with Python 3.9, the lowest version the scripts support. Pull requests run on Linux only (`ubuntu-24.04`, since `ubuntu-latest` cannot install 3.9), because free macOS runners can queue for many minutes and the Worker waits for every check. macOS runs on pushes to `main`, weekly and on demand; if it fails, the Planner opens a fix issue.
 
 | Purpose | Command |
 | --- | --- |

@@ -1,13 +1,17 @@
 # Template-only checks. scripts/init-project deletes this file. upgrade does not ship it.
-# Python 3.9 is the lowest version the scripts support. actions/setup-python cannot
-# provide 3.9 on ubuntu-latest (Ubuntu 26.04), so the Linux job uses 3.10, the lowest
-# version that runner can install. macOS still runs 3.9.
+# Python 3.9 is the lowest version the scripts support. ubuntu-latest (Ubuntu 26.04)
+# cannot install it through actions/setup-python, so Linux runs on ubuntu-24.04.
+# Pull requests run Linux only: free macOS runners can queue for many minutes, and
+# the Worker waits for every check. macOS runs on pushes to main, weekly, and on demand.
 name: Template checks
 
 on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,18 +21,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            python-version: "3.10"
-          - os: macos-latest
-            python-version: "3.9"
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.9"
 
       - name: Install checkers
         run: |
