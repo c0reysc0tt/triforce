@@ -286,6 +286,10 @@ class InitProject(unittest.TestCase):
                         ignore=shutil.ignore_patterns("__pycache__"))
         (self.repo / "README.md").write_text("# Triforce template\n")
         (self.repo / "LICENSE").write_text("MIT License\n")
+        workflow = self.repo / ".github" / "workflows"
+        workflow.mkdir(parents=True)
+        (workflow / "template-checks.yml").write_text("template checks\n")
+        (workflow / "ci.yml").write_text("project ci\n")
 
     def run_init(self, *args: str) -> subprocess.CompletedProcess:
         env = {**os.environ, "TRIFORCE_GH": "false"}
@@ -308,6 +312,8 @@ class InitProject(unittest.TestCase):
         result = self.run_init()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.repo / ".triforce").exists())
+        self.assertFalse((self.repo / ".github" / "workflows" / "template-checks.yml").exists())
+        self.assertTrue((self.repo / ".github" / "workflows" / "ci.yml").exists())
         self.assertFalse((self.repo / "LICENSE").exists())
         self.assertIn("LICENSE", result.stdout)
         readme = (self.repo / "README.md").read_text()
