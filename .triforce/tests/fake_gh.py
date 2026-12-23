@@ -206,7 +206,13 @@ if head == ["pr", "create"]:
     print(f"https://github.com/{repo}/pull/99")
     sys.exit(0)
 if head == ["repo", "clone"]:
-    subprocess.run(["git", "clone", "-q", state["template_path"], args[3]], check=True)
+    command = ["git", "clone", "-q"]
+    extra = args[args.index("--") + 1:] if "--" in args else []
+    branch = extra[extra.index("--branch") + 1] if "--branch" in extra else None
+    if branch:
+        command += ["--branch", branch]
+    command += [state["template_path"], args[3]]
+    subprocess.run(command, check=True)
     sys.exit(0)
 if head == ["pr", "view"]:
     count = int(state.get("pr_view_count", 0)) + 1
