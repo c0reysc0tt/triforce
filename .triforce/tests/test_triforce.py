@@ -674,6 +674,39 @@ class Upgrade(TriforceTestCase):
         self.assertIn("holds ignored files", str(caught.exception))
         self.assertEqual((folder / "local.md").read_text(), "mine\n")
 
+    def test_copy_file_refuses_folder_destination(self) -> None:
+        tri = load_triforce()
+        root = self.tmp / "wt"
+        folder = root / "docs" / "triforce.md"
+        folder.mkdir(parents=True)
+        git(root, "init", "-q")
+        (folder / "keep.txt").write_text("tracked\n")
+        commit_all(root, "folder")
+        (root / ".git" / "info" / "exclude").write_text("triforce.md\n")
+        ignored = folder / "triforce.md"
+        ignored.write_text("mine\n")
+        source = self.tmp / "triforce.md"
+        source.write_text("template\n")
+        with self.assertRaises(tri.Fail) as caught:
+            tri.copy_file(source, folder, root)
+        self.assertIn("that path is a folder", str(caught.exception))
+        self.assertEqual(ignored.read_text(), "mine\n")
+        self.assertEqual((folder / "keep.txt").read_text(), "tracked\n")
+
+    def test_copy_file_refuses_file_as_parent_folder(self) -> None:
+        tri = load_triforce()
+        root = self.tmp / "wt"
+        root.mkdir()
+        git(root, "init", "-q")
+        (root / "scripts").write_text("not a folder\n")
+        commit_all(root, "file")
+        source = self.tmp / "triforce"
+        source.write_text("template\n")
+        with self.assertRaises(tri.Fail) as caught:
+            tri.copy_file(source, root / "scripts" / "triforce", root)
+        self.assertIn("is not a folder", str(caught.exception))
+        self.assertEqual((root / "scripts").read_text(), "not a folder\n")
+
     def test_retry_never_merges_over_ignored_files(self) -> None:
         path = self.failed_upgrade()
         (self.repo / ".git" / "info" / "exclude").write_text("later.txt\n")
@@ -698,6 +731,78 @@ class Upgrade(TriforceTestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("ignored files", result.stderr)
         self.assertEqual((path / "opencode.jsonc").read_text(), "mine\n")
+
+    def upgrade_worktree(self) -> Path:
+        path = self.tmp / "app.worktrees" / "triforce" / "upgrade"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        git(self.repo, "worktree", "add", "--quiet", "--no-track", "-b", UPGRADE, str(path), "main")
+        return path
+
+    def test_folder_destination_keeps_ignored_descendant(self) -> None:
+        docs = self.repo / "docs" / "triforce.md"
+        docs.mkdir(parents=True)
+        (docs / "keep.txt").write_text("tracked\n")
+        commit_all(self.repo, "docs folder")
+        git(self.repo, "push", "-q")
+        (self.template / "docs").mkdir(exist_ok=True)
+        (self.template / "docs" / "triforce.md").write_text("template guide\n")
+        commit_all(self.template, "template docs")
+        path = self.upgrade_worktree()
+        (self.repo / ".git" / "info" / "exclude").write_text("docs/triforce.md/triforce.md\n")
+        ignored = path / "docs" / "triforce.md" / "triforce.md"
+        ignored.write_text("OWNER SECRET\n")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue("ignored files" in result.stderr or "that path is a folder" in result.stderr,
+                        result.stderr)
+        self.assertEqual(ignored.read_text(), "OWNER SECRET\n")
+        self.assertEqual((path / "docs" / "triforce.md" / "keep.txt").read_text(), "tracked\n")
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_folder_destination_stops_upgrade(self) -> None:
+        docs = self.repo / "docs" / "triforce.md"
+        docs.mkdir(parents=True)
+        (docs / "keep.txt").write_text("tracked\n")
+        commit_all(self.repo, "docs folder")
+        git(self.repo, "push", "-q")
+        (self.template / "docs").mkdir(exist_ok=True)
+        (self.template / "docs" / "triforce.md").write_text("template guide\n")
+        commit_all(self.template, "template docs")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("that path is a folder", result.stderr)
+        path = self.tmp / "app.worktrees" / "triforce" / "upgrade"
+        self.assertEqual((path / "docs" / "triforce.md" / "keep.txt").read_text(), "tracked\n")
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_ignored_upgrade_path_is_still_committed(self) -> None:
+        (self.repo / ".gitignore").write_text("docs/triforce.md\n")
+        commit_all(self.repo, "ignore guide")
+        git(self.repo, "push", "-q")
+        (self.template / "docs").mkdir(exist_ok=True)
+        (self.template / "docs" / "triforce.md").write_text("template guide\n")
+        commit_all(self.template, "template docs")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file("docs/triforce.md"), "template guide")
+        [create] = self.pr_creates()
+        self.assertIn("`docs/triforce.md`", create[create.index("--body") + 1])
+
+    def test_ignored_sibling_survives_when_shipped_file_is_staged(self) -> None:
+        (self.repo / ".gitignore").write_text("docs/\n")
+        commit_all(self.repo, "ignore docs")
+        git(self.repo, "push", "-q")
+        (self.template / "docs").mkdir(exist_ok=True)
+        (self.template / "docs" / "triforce.md").write_text("template guide\n")
+        commit_all(self.template, "template docs")
+        path = self.upgrade_worktree()
+        (path / "docs").mkdir(exist_ok=True)
+        (path / "docs" / "notes.txt").write_text("owner notes\n")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file("docs/triforce.md"), "template guide")
+        self.assertEqual((path / "docs" / "notes.txt").read_text(), "owner notes\n")
+        self.assertNotIn("docs/notes.txt", git(self.repo, "ls-tree", "-r", "--name-only", f"origin/{UPGRADE}"))
 
     def test_up_to_date(self) -> None:
         for name in ("scripts/triforce", ".codex/agents/reviewer.toml",

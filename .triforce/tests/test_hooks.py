@@ -325,6 +325,87 @@ class UpgradeHook(Upgrade):
         body = create[create.index("--body") + 1]
         self.assertIn(".githooks/pre-commit", body)
 
+    def upgrade_worktree(self) -> Path:
+        path = self.tmp / "app.worktrees" / "triforce" / "upgrade"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        git(self.repo, "worktree", "add", "--quiet", "--no-track", "-b", UPGRADE, str(path), "main")
+        return path
+
+    def test_upgrade_stops_when_hook_path_is_a_folder(self) -> None:
+        hook_dir = self.repo / ".githooks" / "pre-commit"
+        hook_dir.mkdir(parents=True)
+        (hook_dir / "keep.txt").write_text("tracked\n")
+        commit_all(self.repo, "hook folder")
+        git(self.repo, "push", "-q")
+        self.add_template_hook()
+        path = self.upgrade_worktree()
+        (self.repo / ".git" / "info" / "exclude").write_text(".githooks/pre-commit/pre-commit\n")
+        ignored = path / ".githooks" / "pre-commit" / "pre-commit"
+        ignored.write_text("OWNER SECRET\n")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue("ignored files" in result.stderr or "that path is a folder" in result.stderr,
+                        result.stderr)
+        self.assertEqual(ignored.read_text(), "OWNER SECRET\n")
+        self.assertEqual((path / ".githooks" / "pre-commit" / "keep.txt").read_text(), "tracked\n")
+
+    def test_upgrade_stops_when_hook_path_is_a_folder_without_ignored_files(self) -> None:
+        hook_dir = self.repo / ".githooks" / "pre-commit"
+        hook_dir.mkdir(parents=True)
+        (hook_dir / "keep.txt").write_text("tracked\n")
+        commit_all(self.repo, "hook folder")
+        git(self.repo, "push", "-q")
+        self.add_template_hook()
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("that path is a folder", result.stderr)
+        path = self.tmp / "app.worktrees" / "triforce" / "upgrade"
+        self.assertEqual((path / ".githooks" / "pre-commit" / "keep.txt").read_text(), "tracked\n")
+
+    def test_upgrade_commits_hook_when_githooks_are_ignored(self) -> None:
+        (self.repo / ".gitignore").write_text(".githooks/\n")
+        commit_all(self.repo, "ignore hooks")
+        git(self.repo, "push", "-q")
+        self.add_template_hook()
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        listing = git(self.repo, "ls-tree", "-r", f"origin/{UPGRADE}", ".githooks/pre-commit")
+        self.assertIn("100755", listing)
+        self.assertEqual(self.branch_file(".githooks/pre-commit"), "#!/bin/sh\n# template hook")
+        [create] = [c["args"] for c in self.calls() if c["args"][:2] == ["pr", "create"]]
+        body = create[create.index("--body") + 1]
+        self.assertIn(".githooks/pre-commit", body)
+
+    def test_upgrade_commits_hook_when_exclude_ignores_it(self) -> None:
+        (self.repo / ".gitignore").write_text(".githooks/\n")
+        commit_all(self.repo, "ignore hooks")
+        git(self.repo, "push", "-q")
+        self.add_template_hook()
+        path = self.upgrade_worktree()
+        (self.repo / ".git" / "info" / "exclude").write_text(".githooks/pre-commit\n")
+        (path / ".githooks").mkdir()
+        (path / ".githooks" / "notes").write_text("owner notes\n")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        listing = git(self.repo, "ls-tree", "-r", f"origin/{UPGRADE}", ".githooks/pre-commit")
+        self.assertIn("100755", listing)
+        self.assertEqual((path / ".githooks" / "notes").read_text(), "owner notes\n")
+        self.assertNotIn(".githooks/notes", git(self.repo, "ls-tree", "-r", "--name-only", f"origin/{UPGRADE}"))
+
+    def test_upgrade_keeps_ignored_hook_already_on_disk(self) -> None:
+        (self.repo / ".gitignore").write_text(".githooks/\n")
+        commit_all(self.repo, "ignore hooks")
+        git(self.repo, "push", "-q")
+        self.add_template_hook()
+        path = self.upgrade_worktree()
+        hook = path / ".githooks" / "pre-commit"
+        hook.parent.mkdir()
+        hook.write_text("OWNER HOOK\n")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ignored files", result.stderr)
+        self.assertEqual(hook.read_text(), "OWNER HOOK\n")
+
     def test_upgrade_commit_skips_failing_project_hook(self) -> None:
         shutil.copy(TRIFORCE, self.template / "scripts" / "triforce")
         self.add_template_hook(HOOK.read_text(encoding="utf-8"))

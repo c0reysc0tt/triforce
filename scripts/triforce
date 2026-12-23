@@ -832,6 +832,22 @@ def template_files(clone: Path) -> list[str]:
 
 
 def copy_file(source: Path, target: Path, root: Path) -> None:
+    relative = target.relative_to(root)
+    for parent in relative.parents:
+        if parent == Path("."):
+            continue
+        ancestor = root / parent
+        if (ancestor.exists() or ancestor.is_symlink()) and not ancestor.is_dir():
+            raise Fail(f"the template writes {relative}, but {parent} is not a folder. "
+                       "Move it, then run upgrade again.")
+    # A file copied onto a folder is written inside it (shutil.copy2), which can
+    # overwrite an ignored descendant. Stop before any write.
+    if (target.exists() and not target.is_symlink() and target.is_dir()
+            and not source.is_symlink()):
+        ignored = ignored_files(root, str(relative))
+        held = f" and it holds ignored files ({summarise(ignored)})" if ignored else ""
+        raise Fail(f"the template writes a file at {relative}, but that path is a folder{held}. "
+                   "Move it, then run upgrade again.")
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.is_symlink() or (target.exists() and source.is_symlink()):
         if target.is_dir() and not target.is_symlink():
@@ -908,8 +924,12 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
 
         files = template_files(clone)
         targets = files + ["AGENTS.md", CONFIG]
-        ignored = ignored_files(path)
-        clash = [f for f in targets if any(f == i or (i.endswith("/") and f.startswith(i)) for i in ignored)]
+        # -uall lists files inside an ignored folder, so a sibling can be kept
+        # while a write onto an ignored path still stops.
+        ignored_status = git("status", "--porcelain", "--ignored", "-uall", cwd=path, check=False).stdout
+        ignored = [line[3:] for line in ignored_status.splitlines() if line.startswith("!! ")]
+        clash = [f for f in targets
+                 if any(i.rstrip("/") == f or i.rstrip("/").startswith(f + "/") for i in ignored)]
         if clash:
             raise Fail(f"ignored files in {path} sit where upgrade writes ({summarise(clash)}). "
                        "Move them, then run upgrade again.")
@@ -934,6 +954,10 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
                                                     or (clone / name).read_bytes() != (path / name).read_bytes())]
 
         git("add", "-A", cwd=path)
+        # Ignore rules can hide a newly shipped path; stage the template files anyway.
+        staged = [name for name in targets if (path / name).exists() or (path / name).is_symlink()]
+        if staged:
+            git("add", "-f", "--", *staged, cwd=path)
         committed = git("diff", "--cached", "--quiet", cwd=path, check=False).returncode != 0
         if committed:
             git("-c", "core.hooksPath=/dev/null", "commit", "--quiet", "-m",
