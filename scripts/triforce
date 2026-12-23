@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Triforce workflow commands, shared by the Owner and every agent role.
 
-  triforce next                     print the next Ready issue that can start
+  triforce next                     print the next Ready issue that can start; skips issues labelled gate
   triforce start <issue>            claim an issue: worktree on feat/<issue>-<slug>, brought up to date
                                     by merging its pushed commits and the default branch (never over
                                     uncommitted changes or ignored files), status In Progress
                                     (an issue already In Review stays there); removes worktrees whose
-                                    pull request has merged and that hold no ignored files
+                                    pull request has merged and that hold no ignored files.
+                                    Refuses an issue labelled gate without changing board status or worktrees
   triforce clean [--yes]            Owner only: list merged worktrees, ignored files included;
                                     with --yes, remove them
   triforce status <issue> <status>  set an issue's board status: Ready, In Progress, In Review, Done
@@ -51,6 +52,7 @@ LABELS = {
     "review-approved": ("0e8a16", "The Reviewer approved the current head"),
     "review-changes": ("d93f0b", "The Reviewer requested changes"),
 }
+GATE_LABEL = ("gate", "5319e7", "Research, audit or go/no-go; the Worker never picks this up")
 VERDICTS = {"approve": ("APPROVE", "review-approved"), "changes": ("CHANGES REQUESTED", "review-changes")}
 CONFIG = "triforce.json"
 DEFAULT_BOARD_TITLE = "Triforce"
@@ -218,9 +220,53 @@ def blockers(body: str) -> list[int]:
     return found
 
 
+def issue_label_names(issue: dict) -> list[str]:
+    names: list[str] = []
+    for label in issue.get("labels") or []:
+        if isinstance(label, dict):
+            names.append(str(label.get("name", "")))
+        else:
+            names.append(str(label))
+    return names
+
+
+def is_gate_issue(issue: dict) -> bool:
+    return any(name.lower() == "gate" for name in issue_label_names(issue))
+
+
+def listed_label_names() -> set[str]:
+    listed = gh_json("label", "list", "--json", "name", "--limit", str(LIST_LIMIT))
+    if not isinstance(listed, list):
+        raise Fail("`gh label list` returned something other than a list of labels.")
+    names: set[str] = set()
+    for item in listed:
+        if isinstance(item, dict):
+            names.add(str(item.get("name", "")).lower())
+        else:
+            names.add(str(item).lower())
+    return names
+
+
+def create_label_unless_present(name: str, color: str, description: str) -> None:
+    if name.lower() in listed_label_names():
+        return
+    result = gh("label", "create", name, "--color", color, "--description", description, check=False)
+    if result.returncode == 0:
+        return
+    if name.lower() in listed_label_names():
+        return
+    detail = (result.stderr or result.stdout).strip()
+    hint = ""
+    if "scope" in detail and "project" in detail:
+        hint = " Run `gh auth refresh -s project` to grant board access."
+    raise Fail(f"`gh label create {name}` failed: {detail}{hint}")
+
+
 def ensure_labels() -> None:
     for name, (color, description) in LABELS.items():
         gh("label", "create", name, "--color", color, "--description", description, "--force")
+    name, color, description = GATE_LABEL
+    create_label_unless_present(name, color, description)
 
 
 # --- commands ----------------------------------------------------------------
@@ -253,9 +299,13 @@ def cmd_next() -> int:
         and str(item["content"].get("url", "")).lower().startswith(prefix)
         and str(item.get("status", "")).lower() == "ready"
     ]
+    skipped_gates = 0
     for number in ready:
-        issue = gh_json("issue", "view", str(number), "--json", "state,body")
+        issue = gh_json("issue", "view", str(number), "--json", "state,body,labels")
         if issue.get("state") != "OPEN":
+            continue
+        if is_gate_issue(issue):
+            skipped_gates += 1
             continue
         waiting = [b for b in blockers(issue.get("body") or "")
                    if gh_json("issue", "view", str(b), "--json", "state").get("state") != "CLOSED"]
@@ -264,12 +314,19 @@ def cmd_next() -> int:
             continue
         print(number)
         return 0
-    print("No Ready issue can start.", file=sys.stderr)
+    if skipped_gates == 1:
+        print("No Ready issue can start. Skipped 1 gate issue.", file=sys.stderr)
+    elif skipped_gates:
+        print(f"No Ready issue can start. Skipped {skipped_gates} gate issues.", file=sys.stderr)
+    else:
+        print("No Ready issue can start.", file=sys.stderr)
     return 1
 
 
 def cmd_start(issue: str) -> int:
-    info = gh_json("issue", "view", issue, "--json", "number,title,body,state")
+    info = gh_json("issue", "view", issue, "--json", "number,title,body,state,labels")
+    if is_gate_issue(info):
+        raise Fail(f"issue #{issue} is a gate issue for the Owner, Planner or Reviewer.")
     if info.get("state") != "OPEN":
         raise Fail(f"issue #{issue} is not open.")
     match = SLUG_RE.search(info.get("body") or "")

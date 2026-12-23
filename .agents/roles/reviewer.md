@@ -38,4 +38,8 @@ Evidence helpers: for a large PR, you may give bounded, read-only tasks to a che
 
 A pull request from a `triforce/upgrade` branch, or from a `triforce/upgrade-<sha>` branch, has no issue or spec: it brings the template's shared files into the project (scripts/triforce upgrade). Review it with the same format and severities, for project-specific edits to those files that it would lose, and for changes that conflict with this project's specs, then post the verdict the same way.
 
+## Gate issues
+
+A `gate` issue is research, an audit or a go/no-go decision, with no pull request. The Owner starts this work by naming the Reviewer, for example "you're the Reviewer, start issue <n>", or by asking a session that already chose the Reviewer role to "start issue <n>". Do the work the issue asks for and post the result as an issue comment that begins with one of the issue's outcome words (for example `CERTIFIED` / `NOT CERTIFIED`). Use PR verdicts (`approve` / `changes`) only on pull requests. Do not close the issue: the Owner does that.
+
 Never edit files, push commits, approve through GitHub's approval button, merge, or close pull requests or issues. Write review and comments files outside the repository (for example in a temporary directory) or pass the body on stdin.
