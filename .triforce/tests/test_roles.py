@@ -392,6 +392,23 @@ class Roles(unittest.TestCase):
         self.assertLess(text.index("a findings table"), text.index("verification evidence"))
         self.assertLess(text.index("verification evidence"), text.index("a short summary"))
 
+    def test_gate_issues_are_described(self) -> None:
+        agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        planner = (ROLE_DIR / "planner.md").read_text(encoding="utf-8")
+        reviewer = (ROLE_DIR / "reviewer.md").read_text(encoding="utf-8")
+        skill = (ROOT / ".agents" / "skills" / "spec-workflow" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("| Gate | Planner or Reviewer |", agents)
+        self.assertIn('start issue <n>', agents)
+        self.assertIn("outcome words", agents)
+        self.assertIn("the question to answer", planner)
+        self.assertIn("the evidence required", planner)
+        self.assertIn("the outcome words", planner)
+        self.assertIn("`gate` label", planner)
+        self.assertIn("outcome words", reviewer)
+        self.assertIn("Use PR verdicts (`approve` / `changes`) only on pull requests", reviewer)
+        self.assertIn("the question, the evidence required and the outcome words", skill)
+        self.assertIn("`gate` label", skill)
+
     def test_agents_and_docs_match_reviewer_role(self) -> None:
         agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
         docs = (ROOT / "docs" / "triforce.md").read_text(encoding="utf-8")

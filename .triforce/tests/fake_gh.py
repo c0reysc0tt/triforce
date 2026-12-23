@@ -49,7 +49,25 @@ if head == ["project", "list"]:
     out({"projects": state.get("projects", [])})
 if head == ["project", "create"]:
     out({"number": 9, "id": "PROJECT_9"})
-if head in (["project", "item-edit"], ["project", "link"], ["label", "create"], ["pr", "edit"]):
+if head == ["label", "list"]:
+    limit = int(args[args.index("--limit") + 1]) if "--limit" in args else 30
+    out(state.get("labels", [])[:limit])
+if head == ["label", "create"]:
+    name = args[2]
+    labels = state.setdefault("labels", [])
+    existing = next((lab for lab in labels if str(lab.get("name", "")).lower() == name.lower()), None)
+    color = args[args.index("--color") + 1] if "--color" in args else ""
+    description = args[args.index("--description") + 1] if "--description" in args else ""
+    if existing is not None:
+        if "--force" not in args:
+            fail(f"label {name} already exists")
+        existing["name"] = name
+        existing["color"] = color
+        existing["description"] = description
+        sys.exit(0)
+    labels.append({"name": name, "color": color, "description": description})
+    sys.exit(0)
+if head in (["project", "item-edit"], ["project", "link"], ["pr", "edit"]):
     sys.exit(0)
 if head == ["api", "user"]:
     out({"login": "owner"})

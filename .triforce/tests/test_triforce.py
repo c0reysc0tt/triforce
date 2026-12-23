@@ -172,6 +172,46 @@ class Next(TriforceTestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("No Ready issue", result.stderr)
 
+    def test_skips_oldest_ready_gate_and_picks_next(self) -> None:
+        self.state["items"] = [item(8, "Ready"), item(4, "Ready")]
+        self.state["issues"]["8"] = {
+            "state": "OPEN", "body": "Audit the release.",
+            "labels": [{"name": "gate"}],
+        }
+        result = self.run_tri("next")
+        self.assertOk(result)
+        self.assertEqual(result.stdout.strip(), "4")
+
+    def test_only_gate_issues_reports_how_many_skipped(self) -> None:
+        self.state["items"] = [item(8, "Ready"), item(9, "Ready")]
+        self.state["issues"]["8"] = {"state": "OPEN", "body": "", "labels": [{"name": "gate"}]}
+        self.state["issues"]["9"] = {"state": "OPEN", "body": "", "labels": [{"name": "GATE"}]}
+        result = self.run_tri("next")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("No Ready issue can start. Skipped 2 gate issues.", result.stderr)
+
+    def test_one_skipped_gate_issue_is_singular(self) -> None:
+        self.state["items"] = [item(8, "Ready")]
+        self.state["issues"]["8"] = {"state": "OPEN", "body": "", "labels": [{"name": "gate"}]}
+        result = self.run_tri("next")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("No Ready issue can start. Skipped 1 gate issue.", result.stderr)
+
+    def test_gate_label_case_is_ignored(self) -> None:
+        self.state["items"] = [item(8, "Ready"), item(4, "Ready")]
+        self.state["issues"]["8"] = {"state": "OPEN", "body": "", "labels": [{"name": "Gate"}]}
+        self.assertEqual(self.run_tri("next").stdout.strip(), "4")
+
+    def test_blocked_by_open_gate_stays_blocked(self) -> None:
+        self.state["items"] = [item(8, "Ready"), item(4, "Ready")]
+        self.state["issues"]["8"] = {"state": "OPEN", "body": "", "labels": [{"name": "gate"}]}
+        self.state["issues"]["4"]["body"] = "Spec: specs/widget/\nBlocked by #8"
+        result = self.run_tri("next")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("#4 is Ready but blocked by #8", result.stderr)
+        self.state["issues"]["8"]["state"] = "CLOSED"
+        self.assertEqual(self.run_tri("next").stdout.strip(), "4")
+
 
 class Start(TriforceTestCase):
     def worktree(self) -> Path:
@@ -250,6 +290,35 @@ class Start(TriforceTestCase):
     def test_closed_issue(self) -> None:
         self.state["issues"]["7"]["state"] = "CLOSED"
         self.assertIn("not open", self.run_tri("start", "7").stderr)
+
+    def test_refuses_gate_issue_before_anything_else(self) -> None:
+        self.state["issues"]["7"]["labels"] = [{"name": "GATE"}]
+        self.state["issues"]["7"]["body"] = "no spec here"
+        self.state["items"] = [item(7, "Ready")]
+        fetch_head = self.repo / ".git" / "FETCH_HEAD"
+        self.assertFalse(fetch_head.exists())
+        result = self.run_tri("start", "7")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("gate issue for the Owner, Planner or Reviewer", result.stderr)
+        self.assertFalse(self.worktree().exists())
+        self.assertEqual(self.edits(), [])
+        self.assertFalse(fetch_head.exists())
+        self.assertFalse([c for c in self.calls() if c["args"][:2] == ["project", "item-add"]])
+
+    def test_refuses_gate_after_work_started_and_leaves_state(self) -> None:
+        self.state["items"] = [item(7, "Ready")]
+        self.assertOk(self.run_tri("start", "7"))
+        path = self.worktree()
+        branch = git(path, "branch", "--show-current")
+        edits_before = list(self.edits())
+        self.state["issues"]["7"]["labels"] = [{"name": "Gate"}]
+        self.state["items"] = [item(7, "In Progress")]
+        result = self.run_tri("start", "7")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("gate issue for the Owner, Planner or Reviewer", result.stderr)
+        self.assertTrue(path.is_dir())
+        self.assertEqual(git(path, "branch", "--show-current"), branch)
+        self.assertEqual(self.edits(), edits_before)
 
     def test_works_from_inside_a_worktree(self) -> None:
         self.assertOk(self.run_tri("start", "7"))
@@ -988,6 +1057,14 @@ class Review(TriforceTestCase):
                               "--body-file", "-", stdin="  ")
         self.assertIn("empty", result.stderr)
 
+    def test_ensure_labels_creates_gate(self) -> None:
+        self.assertOk(self.run_tri("review", "12", "--verdict", "approve", "--sha", self.HEAD,
+                                   "--body-file", "-", stdin="Looks good.\n"))
+        created = [c["args"][2] for c in self.calls() if c["args"][:2] == ["label", "create"]]
+        self.assertIn("gate", created)
+        [listing] = [c["args"] for c in self.calls() if c["args"][:2] == ["label", "list"]]
+        self.assertIn("--limit", listing)
+
 
 class SetupBoard(TriforceTestCase):
     def test_creates_board_with_statuses(self) -> None:
@@ -1001,7 +1078,12 @@ class SetupBoard(TriforceTestCase):
         config = json.loads((self.repo / "triforce.json").read_text())
         self.assertEqual(config["board"], {"owner": "owner", "number": 9, "title": "Triforce"})
         self.assertTrue(any(c["args"][:2] == ["project", "link"] for c in self.calls()))
-        self.assertEqual(sum(c["args"][:2] == ["label", "create"] for c in self.calls()), 2)
+        created = [c["args"] for c in self.calls() if c["args"][:2] == ["label", "create"]]
+        self.assertEqual([args[2] for args in created], ["review-approved", "review-changes", "gate"])
+        self.assertNotIn("--force", created[-1])
+        [listing] = [c["args"] for c in self.calls() if c["args"][:2] == ["label", "list"]]
+        self.assertIn("--limit", listing)
+        self.assertEqual(listing[listing.index("--limit") + 1], "10000")
 
     def test_reuses_existing_board_without_rewriting_options(self) -> None:
         self.state["projects"] = [{"number": 4, "title": "Triforce"}]
@@ -1032,6 +1114,17 @@ class SetupBoard(TriforceTestCase):
         result = self.run_tri("setup-board")
         self.assertEqual(result.returncode, 1)
         self.assertIn("gh auth refresh -s project", result.stderr)
+
+    def test_existing_gate_label_is_left_alone(self) -> None:
+        self.state["projects"] = [{"number": 4, "title": "Triforce"}]
+        self.state["labels"] = [{"name": "Gate", "color": "ffffff", "description": "custom"}]
+        result = self.run_tri("setup-board")
+        self.assertOk(result)
+        created = [c["args"] for c in self.calls() if c["args"][:2] == ["label", "create"]]
+        self.assertEqual([args[2] for args in created], ["review-approved", "review-changes"])
+        self.assertFalse(any(args[2].lower() == "gate" for args in created))
+        [listing] = [c["args"] for c in self.calls() if c["args"][:2] == ["label", "list"]]
+        self.assertIn("--limit", listing)
 
 
 if __name__ == "__main__":

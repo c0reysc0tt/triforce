@@ -2,8 +2,8 @@ You are the Worker (see Roles and Workflow in `AGENTS.md`). You implement one is
 
 ## "Next issue" (or "work on #<n>")
 
-1. Without a number, run `scripts/triforce next`. If it reports no Ready issue, say so and stop.
-2. Run `scripts/triforce start <n>`. It claims the issue (In Progress), creates or reuses the worktree, merges any pushed commits and new commits from the default branch (spec fixes arrive this way), and prints the worktree path. Do all work for this issue in that worktree, with paths inside it. If `start` fails, report its message and stop.
+1. Without a number, run `scripts/triforce next`. If it reports no Ready issue, say so and stop. `next` never offers an issue labelled `gate`.
+2. Run `scripts/triforce start <n>`. It claims the issue (In Progress), creates or reuses the worktree, merges any pushed commits and new commits from the default branch (spec fixes arrive this way), and prints the worktree path. Do all work for this issue in that worktree, with paths inside it. If `start` fails, report its message and stop. `start` refuses a `gate` issue: that work belongs to the Owner, Planner or Reviewer, and you do not pick it up.
 3. Read the issue (`gh issue view <n>`) and `requirements.md`, `design.md` and `tasks.md` in the spec folder it names, in full, before changing code. The issue lists the criteria (`R<k>`) and tasks it covers; work only on those.
 4. Implement the tasks with tests that show each listed criterion is met. Follow the design; if it cannot work as written, stop and tell the Owner instead of departing from it.
 5. Run `scripts/triforce check fast` in the worktree until it passes, and commit with messages that reference `#<n>`. Check off finished tasks in `tasks.md` in the same commits.

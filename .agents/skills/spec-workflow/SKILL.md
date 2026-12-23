@@ -21,5 +21,6 @@ When asked to plan or specify a feature, execute these three phases sequentially
 3. **Phase 3 — Task Breakdown & Backlog (`specs/<slug>/tasks.md` + GitHub issues)**
    - Break implementation into small, atomic tasks, each naming the criteria it serves.
    - After approval, push the spec to the default branch, group the tasks into PR-sized issues in the format in the Planner profile, each listing the edge cases its code meets, and set each to Ready with `scripts/triforce status <n> Ready`.
+   - Work that produces no code (research, an audit, a go/no-go decision) is a gate issue: state the question, the evidence required and the outcome words (for example `CERTIFIED` / `NOT CERTIFIED`), and apply the `gate` label. The Worker never picks up a `gate` issue.
 
 The slug is lowercase letters, digits and hyphens; it becomes part of each branch name (`feat/<issue>-<slug>`).
