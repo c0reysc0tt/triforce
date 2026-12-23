@@ -72,9 +72,10 @@ class ReviewLessons(unittest.TestCase):
             self.assertNotIn(api.lower(), lowered, api)
 
     def test_upgrade_does_not_ship_review_lessons(self) -> None:
-        files = load_triforce().UPGRADE_FILES
-        self.assertNotIn("docs/review-lessons.md", files)
-        self.assertFalse(any(entry == "docs/" or entry == "docs" for entry in files))
+        triforce = load_triforce()
+        self.assertNotIn("docs/review-lessons.md", triforce.UPGRADE_FILES)
+        self.assertFalse(any(entry == "docs/" or entry == "docs" for entry in triforce.UPGRADE_FILES))
+        self.assertIn("docs/review-lessons.md", triforce.UPGRADE_CREATE_ONLY)
 
     def test_worker_role_requires_self_check_and_subagent_guidance(self) -> None:
         text = WORKER.read_text(encoding="utf-8")
