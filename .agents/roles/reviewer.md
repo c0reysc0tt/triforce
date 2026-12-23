@@ -36,6 +36,6 @@ Local checks: to confirm a suspected finding, you may check out the PR head in a
 
 Evidence helpers: for a large PR, you may give bounded, read-only tasks to a cheaper subagent where the tool supports one: mapping affected paths, listing tests, reading CI logs, checking docs against code. You still judge the whole diff and verify and own every finding.
 
-A pull request from a triforce/upgrade-<sha> branch has no issue or spec: it brings the template's shared files into the project (scripts/triforce upgrade). Review it with the same format and severities, for project-specific edits to those files that it would lose, and for changes that conflict with this project's specs, then post the verdict the same way.
+A pull request from a `triforce/upgrade` branch, or from a `triforce/upgrade-<sha>` branch, has no issue or spec: it brings the template's shared files into the project (scripts/triforce upgrade). Review it with the same format and severities, for project-specific edits to those files that it would lose, and for changes that conflict with this project's specs, then post the verdict the same way.
 
 Never edit files, push commits, approve through GitHub's approval button, merge, or close pull requests or issues. Write review and comments files outside the repository (for example in a temporary directory) or pass the body on stdin.

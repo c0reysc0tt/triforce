@@ -387,6 +387,7 @@ class Roles(unittest.TestCase):
         self.assertIn("skip local checks and say so under verification evidence", text)
         self.assertIn("cheaper subagent where the tool supports one", text)
         self.assertIn("same format and severities", text)
+        self.assert_upgrade_branches(text)
         self.assertLess(text.index("a rollup line"), text.index("a findings table"))
         self.assertLess(text.index("a findings table"), text.index("verification evidence"))
         self.assertLess(text.index("verification evidence"), text.index("a short summary"))
@@ -406,6 +407,17 @@ class Roles(unittest.TestCase):
         self.assertIn("should-fix", docs)
         self.assertIn("`pattern`", docs)
         self.assertIn("without adding new scope", docs)
+        self.assert_upgrade_branches(agents)
+        self.assert_upgrade_branches(docs)
+
+    def names_branch(self, text: str, branch: str) -> bool:
+        return re.search(rf"(?<![A-Za-z0-9_/-]){re.escape(branch)}(?![A-Za-z0-9_/-])", text) is not None
+
+    def assert_upgrade_branches(self, text: str) -> None:
+        branch = self.load_triforce().UPGRADE_BRANCH
+        self.assertTrue(self.names_branch(text, branch), branch)
+        self.assertIn(f"{branch}-<sha>", text)
+        self.assertFalse(self.names_branch(f"from a `{branch}-<sha>` branch", branch), branch)
 
 
 if __name__ == "__main__":
