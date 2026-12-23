@@ -657,7 +657,7 @@ def split_table_row(line: str) -> list[str]:
         body = body[1:]
     if body.endswith("|"):
         body = body[:-1]
-    return [cell.strip() for cell in body.split("|")]
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", body)]
 
 
 def is_separator_row(cells: list[str]) -> bool:

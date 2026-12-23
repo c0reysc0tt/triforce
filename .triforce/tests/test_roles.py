@@ -237,6 +237,54 @@ class Roles(unittest.TestCase):
         self.assertNotIn("| purpose | command | notes |", merged)
         self.assertLess(merged.index("| Install / setup | _not set_ |"), merged.index("| Custom step | `echo custom` |"))
 
+    def test_project_commands_keeps_escaped_pipe_in_command(self) -> None:
+        tri = self.load_triforce()
+        template = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        project = template.replace(
+            "| Purpose | Command |\n"
+            "| --- | --- |\n"
+            "| Install / setup | _not set_ |\n"
+            "| Format check | _not set_ |\n"
+            "| Lint (fast) | _not set_ |\n"
+            "| Unit tests (fast) | _not set_ |\n"
+            "| Full test suite | _not set_ |\n"
+            "| Build / run | _not set_ |\n",
+            "| purpose | command | notes |\n"
+            "| --- | --- | --- |\n"
+            "| Lint (fast) | `echo lint-ran \\| tee /tmp/lint.out` | keep |\n"
+            "| Format check | `printf 'a\\|b' \\| cat` | keep |\n",
+        )
+        merged = tri.merge_agents(template, project)
+        self.assertIn("| Lint (fast) | `echo lint-ran \\| tee /tmp/lint.out` |", merged)
+        self.assertIn("| Format check | `printf 'a\\|b' \\| cat` |", merged)
+        self.assertEqual(
+            tri.project_commands(merged)["lint (fast)"],
+            "echo lint-ran | tee /tmp/lint.out",
+        )
+        self.assertNotIn("| Lint (fast) | `echo lint-ran \\ |", merged)
+
+    def test_tool_bindings_keeps_escaped_pipe_in_cell(self) -> None:
+        tri = self.load_triforce()
+        template = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        legacy = template.replace(
+            "| Role | Tool | Role file | Role profile | Spec gate hook |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| Planner | Claude Code | `.agents/roles/planner.md` | `.claude/agents/tpo.md` | `.claude/settings.json` |\n"
+            "| Worker | OpenCode | `.agents/roles/worker.md` | `.opencode/agents/worker.md` | `.opencode/plugins/spec-gate.js` |\n"
+            "| Reviewer | Codex | `.agents/roles/reviewer.md` | `.codex/agents/reviewer.toml` | `.codex/hooks.json` |\n",
+            "| role | tool | role profile | spec gate hook |\n"
+            "| --- | --- | --- | --- |\n"
+            "| Planner | Claude Code | `.claude/agents/tpo.md` | `.claude/settings.json` |\n"
+            "| Worker | Cursor \\| local | `.custom/worker.md` | `.custom/gate.js` |\n"
+            "| Reviewer | Codex | `.codex/agents/reviewer.toml` | `.codex/hooks.json` |\n",
+        )
+        merged = tri.merge_agents(template, legacy)
+        self.assertIn(
+            "| Worker | Cursor \\| local | `.agents/roles/worker.md` | `.custom/worker.md` | `.custom/gate.js` |",
+            merged,
+        )
+        self.assertNotIn("| Worker | Cursor \\ |", merged)
+
     def test_agents_choosing_a_role(self) -> None:
         text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
         self.assertTrue(text.startswith("# Project Engineering & Spec Workflow Rules\n"))
