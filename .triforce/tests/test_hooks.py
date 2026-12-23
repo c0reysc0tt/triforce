@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import stat
 import subprocess
@@ -405,6 +406,40 @@ class UpgradeHook(Upgrade):
         self.assertEqual(result.returncode, 1)
         self.assertIn("ignored files", result.stderr)
         self.assertEqual(hook.read_text(), "OWNER HOOK\n")
+
+    def test_upgrade_stops_when_githooks_is_a_symlink(self) -> None:
+        self.add_template_hook()
+        path = self.upgrade_worktree()
+        owner = self.tmp / "owner-hooks"
+        owner.mkdir()
+        hook = owner / "pre-commit"
+        hook.write_text("OWNER HOOK\n")
+        os.symlink(owner, path / ".githooks")
+        (self.repo / ".git" / "info" / "exclude").write_text(".githooks\n")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("symlink", result.stderr)
+        self.assertEqual(hook.read_text(), "OWNER HOOK\n")
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_upgrade_stops_when_ignored_hook_uses_a_case_alias(self) -> None:
+        probe = self.tmp / "CaseProbe"
+        probe.write_text("x")
+        insensitive = (self.tmp / "caseprobe").exists()
+        probe.unlink()
+        if not insensitive:
+            self.skipTest("case-insensitive filesystem required")
+        self.add_template_hook()
+        path = self.upgrade_worktree()
+        hook = path / ".GITHOOKS" / "pre-commit"
+        hook.parent.mkdir()
+        hook.write_text("OWNER HOOK\n")
+        (self.repo / ".git" / "info" / "exclude").write_text(".GITHOOKS/\n")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ignored files", result.stderr)
+        self.assertEqual(hook.read_text(), "OWNER HOOK\n")
+        self.assertEqual(self.pr_creates(), [])
 
     def test_upgrade_commit_skips_failing_project_hook(self) -> None:
         shutil.copy(TRIFORCE, self.template / "scripts" / "triforce")

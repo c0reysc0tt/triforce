@@ -892,12 +892,144 @@ def template_files(clone: Path) -> list[str]:
                   if any(f == entry or (entry.endswith("/") and f.startswith(entry)) for entry in UPGRADE_FILES))
 
 
+def directory_case_insensitive(directory: Path) -> bool:
+    """True when this directory treats names that differ only by case as the same entry."""
+    probe = directory
+    while not os.path.lexists(probe):
+        if probe.parent == probe:
+            return os.name == "nt"
+        probe = probe.parent
+    try:
+        entries = os.listdir(probe)
+    except OSError:
+        entries = []
+    for entry in entries:
+        swapped = entry.swapcase()
+        if swapped == entry:
+            continue
+        other = probe / swapped
+        if not os.path.lexists(other):
+            return False
+        try:
+            return os.path.samefile(probe / entry, other)
+        except OSError:
+            return False
+    name = probe.name
+    swapped = name.swapcase()
+    if swapped != name:
+        other = probe.with_name(swapped)
+        try:
+            return os.path.lexists(other) and os.path.samefile(probe, other)
+        except OSError:
+            return False
+    if probe.parent != probe:
+        return directory_case_insensitive(probe.parent)
+    return os.name == "nt"
+
+
+def find_dirent(directory: Path, name: str) -> str | None:
+    """On-disk name for `name` in `directory`, matching case when the filesystem does."""
+    if not os.path.lexists(directory):
+        return None
+    try:
+        entries = os.listdir(directory)
+    except OSError:
+        return name if os.path.lexists(directory / name) else None
+    if name in entries:
+        return name
+    if directory_case_insensitive(directory):
+        matches = [entry for entry in entries if entry.lower() == name.lower()]
+        if matches:
+            return matches[0]
+    return name if os.path.lexists(directory / name) else None
+
+
+def resolve_disk_path(root: Path, relative: str) -> Path | None:
+    """Path that exists for `relative`, including a case alias. None when it is absent."""
+    current = root
+    built: list[str] = []
+    parts = Path(relative).parts
+    for index, part in enumerate(parts):
+        found = find_dirent(current, part)
+        if found is None:
+            if index == len(parts) - 1 and os.path.lexists(current / part):
+                built.append(part)
+                return root.joinpath(*built)
+            return None
+        built.append(found)
+        current = current / found
+    if not built:
+        return root if os.path.lexists(root) else None
+    return root.joinpath(*built) if os.path.lexists(root.joinpath(*built)) else None
+
+
+def assert_safe_destination(root: Path, relative: str | Path) -> Path:
+    """Refuse a write whose ancestor inside the project is a symlink or not a folder."""
+    relative_path = Path(relative)
+    current = root
+    walked = Path()
+    for part in relative_path.parts[:-1]:
+        found = find_dirent(current, part)
+        name = found if found is not None else part
+        ancestor = current / name
+        walked = walked / name
+        if os.path.lexists(ancestor) or ancestor.is_symlink():
+            if ancestor.is_symlink():
+                raise Fail(f"the template writes {relative_path}, but {walked} is a symlink. "
+                           "Move it, then run upgrade again.")
+            if not ancestor.is_dir():
+                raise Fail(f"the template writes {relative_path}, but {walked} is not a folder. "
+                           "Move it, then run upgrade again.")
+        current = ancestor
+    existing = resolve_disk_path(root, str(relative_path))
+    return existing if existing is not None else root / relative_path
+
+
+def held_paths(path: Path) -> list[str]:
+    """Ignored and untracked paths in a worktree, including files inside ignored folders."""
+    status = git("status", "--porcelain", "--ignored", "-uall", cwd=path, check=False).stdout
+    held = []
+    for line in status.splitlines():
+        if line.startswith("!! ") or line.startswith("?? "):
+            held.append(line[3:])
+    return held
+
+
+def path_occupied(root: Path, target: str, held: str) -> bool:
+    """True when `held` is `target` or sits inside it, including filesystem aliases."""
+    held = held.rstrip("/")
+    target_disk = resolve_disk_path(root, target)
+    held_disk = resolve_disk_path(root, held)
+    if target_disk is not None and held_disk is not None:
+        current = held_disk
+        root_resolved = root.resolve()
+        while True:
+            try:
+                if os.path.samefile(current, target_disk):
+                    return True
+            except OSError:
+                pass
+            if current == root or current.resolve() == root_resolved:
+                break
+            parent = current.parent
+            if parent == current:
+                break
+            current = parent
+    target_parts = Path(target).parts
+    held_parts = Path(held).parts
+    if len(held_parts) < len(target_parts):
+        return False
+    fold = directory_case_insensitive(root)
+    left = [part.lower() if fold else part for part in target_parts]
+    right = [part.lower() if fold else part for part in held_parts[:len(target_parts)]]
+    return left == right
+
+
 def create_only_missing(path: Path) -> list[str]:
     """Create-only paths the project does not already have."""
     missing = []
     for name in UPGRADE_CREATE_ONLY:
-        target = path / name
-        if not target.exists() and not target.is_symlink():
+        if resolve_disk_path(path, name) is None and not os.path.lexists(path / name):
             missing.append(name)
     return missing
 
@@ -905,28 +1037,25 @@ def create_only_missing(path: Path) -> list[str]:
 def seed_create_only(clone: Path, path: Path, names: list[str]) -> None:
     """Copy each create-only file from the template when the project lacks it."""
     for name in names:
-        source, target = clone / name, path / name
-        if target.exists() or target.is_symlink():
-            if target.is_dir() and not target.is_symlink():
+        source = clone / name
+        existing = resolve_disk_path(path, name)
+        if existing is None and os.path.lexists(path / name):
+            existing = path / name
+        if existing is not None:
+            if existing.is_dir() and not existing.is_symlink():
                 raise Fail(f"{name} exists but is not a file. Move it, then run upgrade again.")
             continue
         if not source.is_file():
             raise Fail(f"the template is missing {name}, which upgrade creates when the project lacks it.")
-        copy_file(source, target, path)
+        copy_file(source, path / name, path)
 
 
 def copy_file(source: Path, target: Path, root: Path) -> None:
     relative = target.relative_to(root)
-    for parent in relative.parents:
-        if parent == Path("."):
-            continue
-        ancestor = root / parent
-        if (ancestor.exists() or ancestor.is_symlink()) and not ancestor.is_dir():
-            raise Fail(f"the template writes {relative}, but {parent} is not a folder. "
-                       "Move it, then run upgrade again.")
+    target = assert_safe_destination(root, relative)
     # A file copied onto a folder is written inside it (shutil.copy2), which can
     # overwrite an ignored descendant. Stop before any write.
-    if (target.exists() and not target.is_symlink() and target.is_dir()
+    if (os.path.lexists(target) and not target.is_symlink() and target.is_dir()
             and not source.is_symlink()):
         ignored = ignored_files(root, str(relative))
         held = f" and it holds ignored files ({summarise(ignored)})" if ignored else ""
@@ -1009,12 +1138,13 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
         files = template_files(clone)
         missing = create_only_missing(path)
         targets = files + ["AGENTS.md", CONFIG] + missing
+        for name in files + ["AGENTS.md", CONFIG] + list(UPGRADE_CREATE_ONLY):
+            assert_safe_destination(path, name)
         # -uall lists files inside an ignored folder, so a sibling can be kept
         # while a write onto an ignored path still stops.
-        ignored_status = git("status", "--porcelain", "--ignored", "-uall", cwd=path, check=False).stdout
-        ignored = [line[3:] for line in ignored_status.splitlines() if line.startswith("!! ")]
-        clash = [f for f in targets
-                 if any(i.rstrip("/") == f or i.rstrip("/").startswith(f + "/") for i in ignored)]
+        held = held_paths(path)
+        written = files + ["AGENTS.md", CONFIG] + list(UPGRADE_CREATE_ONLY)
+        clash = [f for f in written if any(path_occupied(path, f, item) for item in held)]
         ignored_missing = [name for name in missing
                            if git("check-ignore", "-q", "--", name, cwd=path, check=False).returncode == 0]
         clash = sorted(set(clash + ignored_missing))
@@ -1024,20 +1154,21 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
         for name in files:
             copy_file(clone / name, path / name, path)
         seed_create_only(clone, path, list(UPGRADE_CREATE_ONLY))
-        agents_template, agents_project = clone / "AGENTS.md", path / "AGENTS.md"
+        agents_template = clone / "AGENTS.md"
         if agents_template.is_file():
             merged = agents_template.read_bytes().decode("utf-8")
-            if agents_project.is_file():
-                merged = merge_agents(merged, agents_project.read_bytes().decode("utf-8"))
-            agents_project.write_bytes(merged.encode("utf-8"))
-        config_path = path / CONFIG
+            agents_target = assert_safe_destination(path, "AGENTS.md")
+            if agents_target.is_file():
+                merged = merge_agents(merged, agents_target.read_bytes().decode("utf-8"))
+            agents_target.write_bytes(merged.encode("utf-8"))
+        config_target = assert_safe_destination(path, CONFIG)
         try:
-            config = json.loads(config_path.read_text())
+            config = json.loads(config_target.read_text())
         except (OSError, json.JSONDecodeError):
             config = {}
         if isinstance(config, dict) and config.get("template") != source:
             config["template"] = source
-            config_path.write_text(json.dumps(config, indent=2) + "\n")
+            config_target.write_text(json.dumps(config, indent=2) + "\n")
         differs = [name for name in UPGRADE_COMPARE
                    if (clone / name).is_file() and (not (path / name).is_file()
                                                     or (clone / name).read_bytes() != (path / name).read_bytes())]

@@ -917,6 +917,113 @@ class Upgrade(TriforceTestCase):
         self.assertEqual((path / "docs" / "notes.txt").read_text(), "owner notes\n")
         self.assertNotIn("docs/notes.txt", git(self.repo, "ls-tree", "-r", "--name-only", f"origin/{UPGRADE}"))
 
+    def test_upgrade_stops_when_scripts_is_a_symlink(self) -> None:
+        (self.template / "scripts" / "triforce").write_text("template script\n")
+        commit_all(self.template, "template script")
+        path = self.upgrade_worktree()
+        owner = self.tmp / "owner-scripts"
+        owner.mkdir()
+        script = owner / "triforce"
+        script.write_text("OWNER SCRIPT\n")
+        os.symlink(owner, path / "scripts")
+        (self.repo / ".git" / "info" / "exclude").write_text("scripts\n")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("symlink", result.stderr)
+        self.assertEqual(script.read_text(), "OWNER SCRIPT\n")
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_upgrade_stops_when_docs_symlink_would_seed_review_lessons(self) -> None:
+        git(self.repo, "rm", "-q", "docs/review-lessons.md")
+        git(self.repo, "rm", "-q", "docs/README.md")
+        commit_all(self.repo, "no docs")
+        git(self.repo, "push", "-q")
+        path = self.upgrade_worktree()
+        owner = self.tmp / "owner-docs"
+        owner.mkdir()
+        lessons = owner / "review-lessons.md"
+        lessons.write_text("OWNER LESSONS\n")
+        os.symlink(owner, path / "docs")
+        (self.repo / ".git" / "info" / "exclude").write_text("docs\n")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("symlink", result.stderr)
+        self.assertEqual(lessons.read_text(), "OWNER LESSONS\n")
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_upgrade_stops_when_ignored_guide_uses_a_case_alias(self) -> None:
+        probe = self.tmp / "CaseProbe"
+        probe.write_text("x")
+        insensitive = (self.tmp / "caseprobe").exists()
+        probe.unlink()
+        if not insensitive:
+            self.skipTest("case-insensitive filesystem required")
+        (self.template / "docs").mkdir(exist_ok=True)
+        (self.template / "docs" / "triforce.md").write_text("template guide\n")
+        commit_all(self.template, "template docs")
+        path = self.upgrade_worktree()
+        guide = path / "docs" / "TRIFORCE.md"
+        guide.write_text("OWNER GUIDE\n")
+        (self.repo / ".git" / "info" / "exclude").write_text("docs/TRIFORCE.md\n")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ignored files", result.stderr)
+        self.assertEqual(guide.read_text(), "OWNER GUIDE\n")
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_upgrade_stops_when_ignored_review_lessons_uses_a_case_alias(self) -> None:
+        probe = self.tmp / "CaseProbe"
+        probe.write_text("x")
+        insensitive = (self.tmp / "caseprobe").exists()
+        probe.unlink()
+        if not insensitive:
+            self.skipTest("case-insensitive filesystem required")
+        git(self.repo, "rm", "-q", "docs/review-lessons.md")
+        commit_all(self.repo, "no lessons")
+        git(self.repo, "push", "-q")
+        path = self.upgrade_worktree()
+        lessons = path / "docs" / "REVIEW-LESSONS.md"
+        lessons.write_text("OWNER LESSONS\n")
+        (self.repo / ".git" / "info" / "exclude").write_text("docs/REVIEW-LESSONS.md\n")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ignored files", result.stderr)
+        self.assertEqual(lessons.read_text(), "OWNER LESSONS\n")
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_path_occupied_matches_case_alias_on_disk(self) -> None:
+        tri = load_triforce()
+        root = self.tmp / "case-root"
+        root.mkdir()
+        alias = root / ".GITHOOKS"
+        alias.mkdir()
+        hook = alias / "pre-commit"
+        hook.write_text("OWNER HOOK\n")
+        occupied = tri.path_occupied(root, ".githooks/pre-commit", ".GITHOOKS/pre-commit")
+        if tri.directory_case_insensitive(root):
+            self.assertTrue(occupied)
+            self.assertEqual(tri.resolve_disk_path(root, ".githooks/pre-commit"), hook)
+        else:
+            self.assertFalse(occupied)
+            self.assertIsNone(tri.resolve_disk_path(root, ".githooks/pre-commit"))
+        self.assertEqual(hook.read_text(), "OWNER HOOK\n")
+
+    def test_copy_file_refuses_symlink_ancestor(self) -> None:
+        tri = load_triforce()
+        root = self.tmp / "wt"
+        root.mkdir()
+        owner = self.tmp / "linked-docs"
+        owner.mkdir()
+        guide = owner / "triforce.md"
+        guide.write_text("OWNER GUIDE\n")
+        os.symlink(owner, root / "docs")
+        source = self.tmp / "triforce.md"
+        source.write_text("template\n")
+        with self.assertRaises(tri.Fail) as caught:
+            tri.copy_file(source, root / "docs" / "triforce.md", root)
+        self.assertIn("symlink", str(caught.exception))
+        self.assertEqual(guide.read_text(), "OWNER GUIDE\n")
+
     def test_up_to_date(self) -> None:
         for name in ("scripts/triforce", ".codex/agents/reviewer.toml",
                      ".agents/roles/planner.md", ".agents/roles/worker.md",
