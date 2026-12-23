@@ -40,7 +40,19 @@ if head == ["issue", "view"]:
         fail(f"no issue {args[2]}")
     out({"number": int(args[2]), "url": f"https://github.com/{repo}/issues/{args[2]}", **issue})
 if head == ["project", "item-list"]:
-    out({"items": state.get("items", [])})
+    if state.get("item_list_error"):
+        fail(state["item_list_error"])
+    items = state.get("items", [])
+    print(json.dumps({"items": items}))
+    flip = state.get("flip_after_item_list")
+    if flip:
+        for entry in items:
+            number = (entry.get("content") or {}).get("number")
+            if str(number) == str(flip.get("issue")):
+                entry["status"] = flip.get("status")
+        state.pop("flip_after_item_list", None)
+        save()
+    sys.exit(0)
 if head == ["project", "item-add"]:
     url = args[args.index("--url") + 1]
     out({"id": "ITEM_" + url.rsplit("/", 1)[1]})
@@ -81,7 +93,18 @@ if head == ["label", "create"]:
     labels.append({"name": name, "color": color, "description": description})
     save()
     sys.exit(0)
-if head in (["project", "item-edit"], ["project", "link"], ["pr", "edit"]):
+if head == ["project", "item-edit"]:
+    item_id = args[args.index("--id") + 1] if "--id" in args else None
+    option_id = args[args.index("--single-select-option-id") + 1] if "--single-select-option-id" in args else ""
+    status = option_id[4:] if option_id.startswith("OPT_") else None
+    if item_id and status:
+        for entry in state.get("items", []):
+            if entry.get("id") == item_id:
+                entry["status"] = status
+                save()
+                break
+    sys.exit(0)
+if head in (["project", "link"], ["pr", "edit"]):
     sys.exit(0)
 if head == ["api", "user"]:
     out({"login": "owner"})

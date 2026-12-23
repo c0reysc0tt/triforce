@@ -2,12 +2,17 @@
 """Triforce workflow commands, shared by the Owner and every agent role.
 
   triforce next                     print the next Ready issue that can start; skips issues labelled gate
-  triforce start <issue>            claim an issue: worktree on feat/<issue>-<slug>, brought up to date
-                                    by merging its pushed commits and the default branch (never over
-                                    uncommitted changes or ignored files), status In Progress
-                                    (an issue already In Review stays there); removes worktrees whose
-                                    pull request has merged and that hold no ignored files.
-                                    Refuses an issue labelled gate without changing board status or worktrees
+  triforce start <issue> [--resume] claim a Ready, unblocked issue: worktree on feat/<issue>-<slug>,
+                                    brought up to date by merging its pushed commits and the default
+                                    branch (never over uncommitted changes or ignored files), status
+                                    In Progress. An issue In Review continues and stays In Review.
+                                    An issue In Progress continues only with --resume, and its status
+                                    is not written. Any other status, a missing status, or an issue
+                                    that is not on the board is refused. --resume is for whoever
+                                    holds the claim, or when the Owner asks to resume it. Removes
+                                    worktrees whose pull request has merged and that hold no ignored
+                                    files. A refusal changes nothing: no fetch, no worktree or branch
+                                    change, no board write. Refuses an issue labelled gate first.
   triforce clean [--yes]            Owner only: list merged worktrees, ignored files included;
                                     with --yes, remove them
   triforce status <issue> <status>  set an issue's board status: Ready, In Progress, In Review, Done
@@ -226,6 +231,40 @@ def blockers(body: str) -> list[int]:
     return found
 
 
+def open_blockers(body: str) -> list[int]:
+    """Issue numbers named on a 'blocked by' line whose state is not CLOSED."""
+    waiting: list[int] = []
+    for number in blockers(body):
+        state = gh_json("issue", "view", str(number), "--json", "state").get("state")
+        if state != "CLOSED":
+            waiting.append(number)
+    return waiting
+
+
+def status_key(status: str | None) -> str:
+    return (status or "").strip().lower()
+
+
+def describe_board_status(on_board: bool, status: str | None) -> str:
+    if not on_board:
+        return "not on the board"
+    if status is None or not str(status).strip():
+        return "has no board status"
+    return f"is {status}"
+
+
+def warn_open_blockers(issue: str, body: str) -> None:
+    """Resume and revise continue with a warning; claiming refuses instead."""
+    try:
+        waiting = open_blockers(body)
+    except Fail as error:
+        print(f"Warning: could not read a blocking issue of #{issue}: {error}", file=sys.stderr)
+        return
+    if waiting:
+        print(f"Warning: #{issue} is blocked by " + ", ".join(f"#{n}" for n in waiting),
+              file=sys.stderr)
+
+
 def issue_label_names(issue: dict) -> list[str]:
     names: list[str] = []
     for label in issue.get("labels") or []:
@@ -313,8 +352,7 @@ def cmd_next() -> int:
         if is_gate_issue(issue):
             skipped_gates += 1
             continue
-        waiting = [b for b in blockers(issue.get("body") or "")
-                   if gh_json("issue", "view", str(b), "--json", "state").get("state") != "CLOSED"]
+        waiting = open_blockers(issue.get("body") or "")
         if waiting:
             print(f"#{number} is Ready but blocked by " + ", ".join(f"#{b}" for b in waiting), file=sys.stderr)
             continue
@@ -329,7 +367,7 @@ def cmd_next() -> int:
     return 1
 
 
-def cmd_start(issue: str) -> int:
+def cmd_start(issue: str, resume: bool = False) -> int:
     info = gh_json("issue", "view", issue, "--json", "number,title,body,state,labels")
     if is_gate_issue(info):
         raise Fail(f"issue #{issue} is a gate issue for the Owner, Planner or Reviewer.")
@@ -340,6 +378,26 @@ def cmd_start(issue: str) -> int:
         raise Fail(f"issue #{issue} names no spec folder (specs/<slug>/).")
     slug = match.group(1)
     branch = f"feat/{issue}-{slug}"
+    body = info.get("body") or ""
+    on_board, current = lookup_board_status(issue)
+    key = status_key(current) if on_board else ""
+    if key == "ready":
+        waiting = open_blockers(body)
+        if waiting:
+            raise Fail(f"#{issue} is Ready but blocked by " + ", ".join(f"#{b}" for b in waiting) + ".")
+        action = "claim"
+    elif key == "in progress":
+        if not resume:
+            raise Fail(f"issue #{issue} is already In Progress (claimed). "
+                       "`--resume` is for whoever holds the claim, or when the Owner asks to resume it.")
+        warn_open_blockers(issue, body)
+        action = "resume"
+    elif key == "in review":
+        warn_open_blockers(issue, body)
+        action = "review"
+    else:
+        raise Fail(f"issue #{issue} {describe_board_status(on_board, current)}; "
+                   "set it to Ready first.")
     main = main_root()
     git("fetch", "--quiet", "--prune", "origin", cwd=main)
     remove_merged_worktrees(main, keep=branch)
@@ -387,11 +445,15 @@ def cmd_start(issue: str) -> int:
                    f"(missing or blank: {', '.join(missing)}). Push the approved spec to the "
                    "default branch, then run start again.")
 
-    current = board_status(issue)
-    if current == "In Review":
-        print(f"#{issue} stays In Review (its pull request is open; revisions do not move it back).")
-    else:
+    if action == "claim":
+        on_board, current = lookup_board_status(issue)
+        if not on_board or status_key(current) != "ready":
+            named = describe_board_status(on_board, current)
+            raise Fail(f"issue #{issue} status changed ({named}); "
+                       "leaving the status and the worktree as they are.")
         cmd_status(issue, "In Progress")
+    elif action == "review":
+        print(f"#{issue} stays In Review (its pull request is open; revisions do not move it back).")
     print(f"Worktree: {path}\nBranch:   {branch}\nSpec:     specs/{slug}/")
     return 0
 
@@ -486,16 +548,22 @@ def cmd_clean(yes: bool) -> int:
     return 0
 
 
-def board_status(issue: str) -> str | None:
-    """The issue's current status on the board, or None if it is not on the board."""
+def lookup_board_status(issue: str) -> tuple[bool, str | None]:
+    """Whether this repository's issue is on the board, and its Status if so."""
     board = load_board()
     prefix = issue_url_prefix(repo_slug())
     items = gh_json("project", "item-list", *board_args(board), "--format", "json", "--limit", str(LIST_LIMIT))["items"]
     for item in items:
         content = item.get("content") or {}
         if str(content.get("url", "")).lower() == f"{prefix}{issue}":
-            return item.get("status")
-    return None
+            return True, item.get("status")
+    return False, None
+
+
+def board_status(issue: str) -> str | None:
+    """The issue's current status on the board, or None if it is not on the board."""
+    found, status = lookup_board_status(issue)
+    return status if found else None
 
 
 def project_commands(text: str) -> dict[str, str | None]:
@@ -1242,7 +1310,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="triforce", description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("next")
-    p = sub.add_parser("start"); p.add_argument("issue")
+    p = sub.add_parser("start"); p.add_argument("issue"); p.add_argument("--resume", action="store_true")
     p = sub.add_parser("status"); p.add_argument("issue"); p.add_argument("status", nargs="+")
     p = sub.add_parser("check"); p.add_argument("which", choices=sorted(CHECK_SETS))
     p = sub.add_parser("ci"); p.add_argument("pr")
@@ -1260,7 +1328,7 @@ def main(argv: list[str]) -> int:
         if args.command == "next":
             return cmd_next()
         if args.command == "start":
-            return cmd_start(args.issue)
+            return cmd_start(args.issue, args.resume)
         if args.command == "status":
             return cmd_status(args.issue, " ".join(args.status))
         if args.command == "check":
