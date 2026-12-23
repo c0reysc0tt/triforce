@@ -1062,6 +1062,8 @@ class Upgrade(TriforceTestCase):
         result = self.run_tri("upgrade")
         self.assertEqual(result.returncode, 1)
         self.assertIn("commits upgrade did not make (Keep my tweak)", result.stderr)
+        self.assertIn("Open a pull request for the branch", result.stderr)
+        self.assertIn("reopen its closed one", result.stderr)
         self.assertEqual((path / "scripts" / "triforce").read_text(), "owner tweak\n")
         self.assertEqual(git(self.repo, "rev-parse", f"origin/{UPGRADE}"), before)
 
@@ -1076,7 +1078,7 @@ class Upgrade(TriforceTestCase):
         commit_all(path, "Upgrade Triforce files from local")
         result = self.run_tri("upgrade")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("differs from origin", result.stderr)
+        self.assertIn("diverged", result.stderr)
 
     def test_resume_takes_remote_branch_without_local_copy(self) -> None:
         path = self.failed_upgrade()
@@ -1589,6 +1591,591 @@ class Upgrade(TriforceTestCase):
         self.assertNotIn("Keep this.## Tail", merged)
         self.assertIn("Keep this.\n## Tail", merged)
         self.assertIn("Template text immediately after project rules.", merged)
+
+
+OPEN_UPGRADE_PR = {"headRefName": UPGRADE, "number": 99, "url": "https://github.com/owner/app/pull/99"}
+
+
+class UpgradeReviewedPR(Upgrade):
+    def upgrade_path(self) -> Path:
+        return self.tmp / "app.worktrees" / "triforce" / "upgrade"
+
+    def mark_open(self, branch: str = UPGRADE, **extra) -> None:
+        self.state["open_prs"] = [{**OPEN_UPGRADE_PR, "headRefName": branch, **extra}]
+
+    def open_reviewed_upgrade(self) -> Path:
+        self.assertOk(self.run_tri("upgrade"))
+        self.mark_open()
+        self.log.unlink()
+        return self.upgrade_path()
+
+    def push_branch_edit(self, path: Path, message: str) -> None:
+        commit_all(path, message)
+        git(path, "push", "-q")
+
+    def snapshot(self, path: Path) -> dict:
+        files = {}
+        for item in path.rglob("*"):
+            if ".git" in item.parts:
+                continue
+            rel = str(item.relative_to(path))
+            if item.is_symlink() or item.is_file():
+                files[rel] = ("link", os.readlink(item)) if item.is_symlink() else ("file", item.read_bytes())
+        origin = git(self.repo, "rev-parse", "--verify", "-q", f"origin/{UPGRADE}")
+        return {
+            "head": git(path, "rev-parse", "HEAD"),
+            "origin": origin,
+            "status": git(path, "status", "--porcelain"),
+            "files": files,
+        }
+
+    def assert_refused_unchanged(self, path: Path, before: dict, result: subprocess.CompletedProcess) -> None:
+        self.assertEqual(result.returncode, 1, result.stderr + result.stdout)
+        self.assertEqual(self.snapshot(path), before)
+        self.assertEqual(self.pr_creates(), [])
+        self.assertEqual(self.pr_edits(), [])
+
+    def template_commit(self, message: str) -> str:
+        commit_all(self.template, message)
+        self.sha = git(self.template, "rev-parse", "--short", "HEAD")
+        return git(self.template, "rev-parse", "HEAD")
+
+    def test_r3_head_equals_new_writes_nothing(self) -> None:
+        path = self.open_reviewed_upgrade()
+        self.new_template_commit()
+        (path / "scripts" / "triforce").write_text("newer script\n")
+        self.push_branch_edit(path, "Match the new script")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file("scripts/triforce"), "newer script")
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%s", f"origin/{UPGRADE}"), "Match the new script")
+
+    def test_r3_head_equals_old_writes_new(self) -> None:
+        self.open_reviewed_upgrade()
+        sha = self.new_template_commit()
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file("scripts/triforce"), "newer script")
+        self.assertIn(sha, result.stdout)
+
+    def test_r3_old_equals_new_keeps_branch_edit(self) -> None:
+        path = self.open_reviewed_upgrade()
+        (path / ".codex" / "agents" / "reviewer.toml").write_text("project reviewer\n")
+        self.push_branch_edit(path, "Keep reviewer settings")
+        (self.template / "scripts" / "triforce").write_text("newer script\n")
+        self.template_commit("template script only")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file(".codex/agents/reviewer.toml"), "project reviewer")
+        self.assertEqual(self.branch_file("scripts/triforce"), "newer script")
+        self.assertIn("Kept edits made on this branch", result.stdout)
+        self.assertIn(".codex/agents/reviewer.toml", result.stdout)
+        [edit] = self.pr_edits()
+        body = edit[edit.index("--body") + 1]
+        self.assertIn("Kept edits made on this branch", body)
+        self.assertIn("`.codex/agents/reviewer.toml`", body)
+        self.assertNotIn("every shared file matches", body.lower())
+
+    def test_r3_conflict_when_both_changed(self) -> None:
+        path = self.open_reviewed_upgrade()
+        (path / ".codex" / "agents" / "reviewer.toml").write_text("project reviewer\n")
+        self.push_branch_edit(path, "Keep reviewer settings")
+        (self.template / ".codex" / "agents" / "reviewer.toml").write_text("reviewer v3\n")
+        self.template_commit("template reviewer")
+        before = self.snapshot(path)
+        result = self.run_tri("upgrade")
+        self.assert_refused_unchanged(path, before, result)
+        self.assertIn(".codex/agents/reviewer.toml", result.stderr)
+        self.assertIn("gh repo clone", result.stderr)
+        self.assertNotIn("--no-verify", result.stderr)
+
+    def test_r4_head_equals_new(self) -> None:
+        path = self.open_reviewed_upgrade()
+        new_agents = TEMPLATE_AGENTS.replace("New template text.", "Newer template text.")
+        (self.template / "AGENTS.md").write_text(new_agents)
+        self.template_commit("new agents")
+        agents = git(path, "show", "HEAD:AGENTS.md")
+        (path / "AGENTS.md").write_text(new_agents)
+        self.push_branch_edit(path, "Match new AGENTS.md")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_bytes("AGENTS.md"), new_agents.encode())
+        self.assertNotEqual(agents, new_agents)
+
+    def test_r4_absent_at_head_writes_new_when_absent_in_old(self) -> None:
+        git(self.template, "rm", "-q", "AGENTS.md")
+        self.template_commit("template without agents")
+        path = self.open_reviewed_upgrade()
+        git(path, "rm", "-q", "AGENTS.md")
+        self.push_branch_edit(path, "Drop AGENTS.md")
+        (self.template / "AGENTS.md").write_text(TEMPLATE_AGENTS)
+        self.template_commit("template ships agents")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertIn("New template text.", self.branch_file("AGENTS.md"))
+
+    def test_r4_absent_at_head_kept_when_old_equals_new(self) -> None:
+        path = self.open_reviewed_upgrade()
+        git(path, "rm", "-q", "AGENTS.md")
+        self.push_branch_edit(path, "Drop AGENTS.md")
+        (self.template / "scripts" / "triforce").write_text("newer script\n")
+        self.template_commit("script only")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        listing = git(self.repo, "ls-tree", f"origin/{UPGRADE}", "--", "AGENTS.md")
+        self.assertEqual(listing, "")
+        self.assertIn("AGENTS.md", result.stdout)
+
+    def test_r4_absent_at_head_conflicts_when_template_changed(self) -> None:
+        path = self.open_reviewed_upgrade()
+        git(path, "rm", "-q", "AGENTS.md")
+        self.push_branch_edit(path, "Drop AGENTS.md")
+        (self.template / "AGENTS.md").write_text(TEMPLATE_AGENTS.replace("New template text.", "Changed."))
+        self.template_commit("changed agents")
+        before = self.snapshot(path)
+        result = self.run_tri("upgrade")
+        self.assert_refused_unchanged(path, before, result)
+        self.assertIn("AGENTS.md", result.stderr)
+
+    def test_r4_absent_in_old_conflicts(self) -> None:
+        git(self.template, "rm", "-q", "AGENTS.md")
+        self.template_commit("template without agents")
+        path = self.open_reviewed_upgrade()
+        (self.template / "AGENTS.md").write_text(TEMPLATE_AGENTS)
+        self.template_commit("template ships agents")
+        before = self.snapshot(path)
+        result = self.run_tri("upgrade")
+        self.assert_refused_unchanged(path, before, result)
+        self.assertIn("AGENTS.md", result.stderr)
+
+    def test_r4_kept_parts_are_merged(self) -> None:
+        path = self.open_reviewed_upgrade()
+        agents = (path / "AGENTS.md").read_text().replace("Starter project rules from the template.",
+                                                          "Project rules stay.")
+        if "## Project Rules\n" not in agents:
+            agents += "\n## Project Rules\nProject rules stay.\n"
+        else:
+            agents = agents.replace(project_rules_section(agents),
+                                    "## Project Rules\nProject rules stay.\n")
+        (path / "AGENTS.md").write_text(agents)
+        self.push_branch_edit(path, "Edit project rules")
+        (self.template / "AGENTS.md").write_text(TEMPLATE_AGENTS.replace("New template text.", "Newer template text."))
+        self.template_commit("newer agents")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        merged = self.branch_file("AGENTS.md")
+        self.assertIn("Newer template text.", merged)
+        self.assertIn("Project rules stay.", merged)
+        self.assertIn("| Worker | MyTool |", merged)
+
+    def test_r4_old_equals_new_keeps_outside_edit(self) -> None:
+        path = self.open_reviewed_upgrade()
+        (path / "AGENTS.md").write_text((path / "AGENTS.md").read_text() + "\nBranch-only note.\n")
+        self.push_branch_edit(path, "Edit AGENTS.md outside kept parts")
+        (self.template / "scripts" / "triforce").write_text("newer script\n")
+        self.template_commit("script only")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertIn("Branch-only note.", self.branch_file("AGENTS.md"))
+        self.assertIn("AGENTS.md", result.stdout)
+
+    def test_r4_outside_edit_conflicts_when_template_changed(self) -> None:
+        path = self.open_reviewed_upgrade()
+        (path / "AGENTS.md").write_text((path / "AGENTS.md").read_text() + "\nBranch-only note.\n")
+        self.push_branch_edit(path, "Edit AGENTS.md outside kept parts")
+        (self.template / "AGENTS.md").write_text(TEMPLATE_AGENTS.replace("New template text.", "Newer template text."))
+        self.template_commit("newer agents")
+        before = self.snapshot(path)
+        result = self.run_tri("upgrade")
+        self.assert_refused_unchanged(path, before, result)
+        self.assertIn("AGENTS.md", result.stderr)
+
+    def test_r2_closed_pull_request_refuses_foreign_commits(self) -> None:
+        path = self.open_reviewed_upgrade()
+        (path / "README.md").write_text("review note\n")
+        self.push_branch_edit(path, "Review note")
+        self.state["open_prs"] = []
+        before = self.snapshot(path)
+        result = self.run_tri("upgrade")
+        self.assert_refused_unchanged(path, before, result)
+        self.assertIn("Review note", result.stderr)
+        self.assertIn("Open a pull request for the branch", result.stderr)
+
+    def test_fork_pull_request_is_ignored(self) -> None:
+        path = self.open_reviewed_upgrade()
+        (path / "README.md").write_text("review note\n")
+        self.push_branch_edit(path, "Review note")
+        self.mark_open(isCrossRepository=True)
+        before = self.snapshot(path)
+        result = self.run_tri("upgrade")
+        self.assert_refused_unchanged(path, before, result)
+        self.assertIn("commits upgrade did not make", result.stderr)
+
+    def test_r6_no_upgrade_commit(self) -> None:
+        path = self.upgrade_worktree()
+        (path / "scripts").mkdir(exist_ok=True)
+        (path / "scripts" / "triforce").write_text("manual\n")
+        commit_all(path, "Manual upgrade")
+        git(path, "push", "-q", "-u", "origin", UPGRADE)
+        self.mark_open()
+        before = self.snapshot(path)
+        result = self.run_tri("upgrade")
+        self.assert_refused_unchanged(path, before, result)
+        self.assertIn("none is an upgrade commit", result.stderr)
+
+    def test_r6_missing_old_template(self) -> None:
+        path = self.open_reviewed_upgrade()
+        git(path, "commit", "--amend", "-q", "-m",
+            "Upgrade Triforce files from owner/template@deadbeefdeadbeefdeadbeefdeadbeefdeadbeef")
+        git(path, "push", "-q", "--force")
+        before = self.snapshot(path)
+        result = self.run_tri("upgrade")
+        self.assert_refused_unchanged(path, before, result)
+        self.assertIn("cannot be resolved", result.stderr)
+
+    def test_r6_from_names_a_different_template(self) -> None:
+        path = self.open_reviewed_upgrade()
+        other = self.tmp / "other-template"
+        shutil.copytree(self.template, other)
+        self.state["template_path"] = str(other)
+        before = self.snapshot(path)
+        result = self.run_tri("upgrade", "--from", "owner/other")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot be resolved", result.stderr)
+        self.assertEqual(git(path, "rev-parse", "HEAD"), before["head"])
+        self.assertEqual(git(self.repo, "rev-parse", f"origin/{UPGRADE}"), before["origin"])
+
+    def test_r10_ahead_behind_and_diverged(self) -> None:
+        path = self.open_reviewed_upgrade()
+        (path / "README.md").write_text("ahead\n")
+        commit_all(path, "Local only")
+        before = self.snapshot(path)
+        ahead = self.run_tri("upgrade")
+        self.assert_refused_unchanged(path, before, ahead)
+        self.assertIn("ahead", ahead.stderr)
+        self.assertIn("Push", ahead.stderr)
+        git(path, "reset", "--hard", f"origin/{UPGRADE}")
+
+        other = self.tmp / "other-clone"
+        git(self.tmp, "clone", "-q", "--branch", UPGRADE, str(self.origin), str(other))
+        (other / "README.md").write_text("behind\n")
+        commit_all(other, "Remote only")
+        git(other, "push", "-q")
+        git(self.repo, "fetch", "-q", "origin")
+        before = self.snapshot(path)
+        behind = self.run_tri("upgrade")
+        self.assertEqual(behind.returncode, 1)
+        self.assertIn("behind", behind.stderr)
+        self.assertIn("git merge --ff-only --no-overwrite-ignore origin/triforce/upgrade", behind.stderr)
+        self.assertEqual((path / "README.md").read_text() if (path / "README.md").exists() else "", "")
+
+        (path / "README.md").write_text("local diverge\n")
+        commit_all(path, "Local diverge")
+        before_head = git(path, "rev-parse", "HEAD")
+        diverged = self.run_tri("upgrade")
+        self.assertEqual(diverged.returncode, 1)
+        self.assertIn("diverged", diverged.stderr)
+        self.assertEqual(git(path, "rev-parse", "HEAD"), before_head)
+
+    def test_invalid_config_stops_before_writing(self) -> None:
+        path = self.open_reviewed_upgrade()
+        (path / "triforce.json").write_text("{")
+        self.push_branch_edit(path, "Break config")
+        (self.template / "scripts" / "triforce").write_text("newer script\n")
+        self.template_commit("newer script")
+        before = self.snapshot(path)
+        result = self.run_tri("upgrade")
+        self.assert_refused_unchanged(path, before, result)
+        self.assertIn("not valid JSON", result.stderr)
+        self.assertEqual(self.branch_file("scripts/triforce"), "new script")
+
+    def test_project_owned_files_are_left_alone(self) -> None:
+        path = self.open_reviewed_upgrade()
+        (path / "README.md").write_text("project readme\n")
+        (path / "docs" / "review-lessons.md").write_text("branch lessons\n")
+        self.push_branch_edit(path, "Project files")
+        self.new_template_commit()
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file("README.md"), "project readme")
+        self.assertEqual(self.branch_file("docs/review-lessons.md"), "branch lessons")
+
+    def test_deleted_review_lessons_are_created_again(self) -> None:
+        path = self.open_reviewed_upgrade()
+        git(path, "rm", "-q", "docs/review-lessons.md")
+        self.push_branch_edit(path, "Drop lessons")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file("docs/review-lessons.md"), "template lessons")
+
+    def test_deleted_owned_file_stays_deleted_when_template_unchanged(self) -> None:
+        path = self.open_reviewed_upgrade()
+        git(path, "rm", "-q", ".codex/agents/reviewer.toml")
+        self.push_branch_edit(path, "Drop reviewer config")
+        (self.template / "scripts" / "triforce").write_text("newer script\n")
+        self.template_commit("script only")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(git(self.repo, "ls-tree", f"origin/{UPGRADE}", "--", ".codex/agents/reviewer.toml"), "")
+
+    def test_deleted_owned_file_conflicts_when_template_changed(self) -> None:
+        path = self.open_reviewed_upgrade()
+        git(path, "rm", "-q", ".codex/agents/reviewer.toml")
+        self.push_branch_edit(path, "Drop reviewer config")
+        (self.template / ".codex" / "agents" / "reviewer.toml").write_text("reviewer v3\n")
+        self.template_commit("changed reviewer")
+        before = self.snapshot(path)
+        result = self.run_tri("upgrade")
+        self.assert_refused_unchanged(path, before, result)
+        self.assertIn(".codex/agents/reviewer.toml", result.stderr)
+
+    def test_new_template_file_is_written_or_conflicts(self) -> None:
+        self.open_reviewed_upgrade()
+        (self.template / "opencode.jsonc").write_text("{}\n")
+        self.template_commit("ship opencode")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file("opencode.jsonc"), "{}")
+
+    def test_new_template_file_conflicts_with_branch_file(self) -> None:
+        path = self.open_reviewed_upgrade()
+        (path / "opencode.jsonc").write_text("{ \"mine\": true }\n")
+        self.push_branch_edit(path, "Add local opencode")
+        (self.template / "opencode.jsonc").write_text("{}\n")
+        self.template_commit("ship opencode")
+        before = self.snapshot(path)
+        result = self.run_tri("upgrade")
+        self.assert_refused_unchanged(path, before, result)
+        self.assertIn("opencode.jsonc", result.stderr)
+
+    def test_template_stopped_shipping_file_is_left(self) -> None:
+        self.open_reviewed_upgrade()
+        git(self.template, "rm", "-q", ".codex/agents/reviewer.toml")
+        self.template_commit("drop reviewer")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file(".codex/agents/reviewer.toml"), "reviewer v2")
+
+    def test_executable_bit_and_symlink_target_are_edits(self) -> None:
+        path = self.open_reviewed_upgrade()
+        script = path / "scripts" / "triforce"
+        script.chmod(0o755)
+        self.push_branch_edit(path, "Make script executable")
+        (self.template / "scripts" / "triforce").write_text("newer script\n")
+        self.template_commit("changed script")
+        before = self.snapshot(path)
+        result = self.run_tri("upgrade")
+        self.assert_refused_unchanged(path, before, result)
+        self.assertIn("scripts/triforce", result.stderr)
+
+
+    def test_symlink_target_change_is_an_edit(self) -> None:
+        path = self.open_reviewed_upgrade()
+        link = path / ".claude" / "skills" / "spec-workflow"
+        link.unlink()
+        os.symlink("../../.agents/skills/other", link)
+        self.push_branch_edit(path, "Retarget skill link")
+        (self.template / ".claude" / "skills" / "spec-workflow").unlink()
+        os.symlink("../../.agents/skills/changed", self.template / ".claude" / "skills" / "spec-workflow")
+        self.template_commit("changed skill link")
+        before = self.snapshot(path)
+        result = self.run_tri("upgrade")
+        self.assert_refused_unchanged(path, before, result)
+        self.assertIn(".claude/skills/spec-workflow", result.stderr)
+
+    def test_two_upgrades_keep_the_same_edit(self) -> None:
+        path = self.open_reviewed_upgrade()
+        (path / ".codex" / "agents" / "reviewer.toml").write_text("project reviewer\n")
+        self.push_branch_edit(path, "Keep reviewer settings")
+        (self.template / "scripts" / "triforce").write_text("newer script\n")
+        self.template_commit("script v3")
+        self.assertOk(self.run_tri("upgrade"))
+        self.assertEqual(self.branch_file(".codex/agents/reviewer.toml"), "project reviewer")
+        (self.template / ".agents" / "roles" / "worker.md").write_text("worker v3\n")
+        self.template_commit("worker v3")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file(".codex/agents/reviewer.toml"), "project reviewer")
+        self.assertEqual(self.branch_file(".agents/roles/worker.md"), "worker v3")
+
+    def test_merge_from_default_branch_is_allowed(self) -> None:
+        path = self.open_reviewed_upgrade()
+        (self.repo / "README.md").write_text("main readme\n")
+        commit_all(self.repo, "main readme")
+        git(self.repo, "push", "-q")
+        git(path, "merge", "-q", "--no-overwrite-ignore", "origin/main")
+        git(path, "push", "-q")
+        self.new_template_commit()
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file("scripts/triforce"), "newer script")
+        self.assertEqual(self.branch_file("README.md"), "main readme")
+
+    def test_remote_only_branch_uses_the_same_rules(self) -> None:
+        path = self.open_reviewed_upgrade()
+        (path / ".codex" / "agents" / "reviewer.toml").write_text("project reviewer\n")
+        self.push_branch_edit(path, "Keep reviewer settings")
+        git(self.repo, "worktree", "remove", str(path))
+        git(self.repo, "branch", "-D", UPGRADE)
+        (self.template / "scripts" / "triforce").write_text("newer script\n")
+        self.template_commit("script only")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file(".codex/agents/reviewer.toml"), "project reviewer")
+
+    def test_older_branch_name_keeps_review_edits(self) -> None:
+        self.assertOk(self.run_tri("upgrade"))
+        git(self.repo, "worktree", "remove", str(self.upgrade_path()))
+        git(self.repo, "branch", "-D", UPGRADE)
+        git(self.repo, "push", "-q", "origin", f"origin/{UPGRADE}:refs/heads/{UPGRADE}-abc1234", f":{UPGRADE}")
+        other = self.tmp / "older"
+        git(self.tmp, "clone", "-q", "--branch", f"{UPGRADE}-abc1234", str(self.origin), str(other))
+        (other / ".codex" / "agents" / "reviewer.toml").write_text("project reviewer\n")
+        commit_all(other, "Keep reviewer settings")
+        git(other, "push", "-q")
+        self.mark_open(f"{UPGRADE}-abc1234", number=98, url="https://github.com/owner/app/pull/98")
+        (self.template / "scripts" / "triforce").write_text("newer script\n")
+        self.template_commit("script only")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(git(self.repo, "show", f"origin/{UPGRADE}-abc1234:.codex/agents/reviewer.toml"),
+                         "project reviewer")
+
+    def test_ref_selects_the_new_template(self) -> None:
+        self.open_reviewed_upgrade()
+        first = git(self.template, "rev-parse", "HEAD")
+        self.new_template_commit()
+        git(self.template, "tag", "older-template", first)
+        result = self.run_tri("upgrade", "--ref", "older-template")
+        self.assertOk(result)
+        self.assertIn("nothing to add", result.stdout)
+
+    def test_kept_edits_and_matching_template_make_no_commit(self) -> None:
+        path = self.open_reviewed_upgrade()
+        (path / ".codex" / "agents" / "reviewer.toml").write_text("project reviewer\n")
+        self.push_branch_edit(path, "Keep reviewer settings")
+        before = git(path, "rev-parse", "HEAD")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertIn("nothing to add", result.stdout)
+        self.assertIn("Kept edits made on this branch", result.stdout)
+        self.assertEqual(git(path, "rev-parse", "HEAD"), before)
+
+    def test_crlf_project_rules_survive_a_reviewed_upgrade(self) -> None:
+        path = self.open_reviewed_upgrade()
+        rules = b"## Project Rules\r\nKeep CRLF rules.\r\n"
+        text = (path / "AGENTS.md").read_bytes()
+        start = text.index(b"## Project Rules")
+        end = text.index(b"## Tail", start)
+        (path / "AGENTS.md").write_bytes(text[:start] + rules + text[end:])
+        self.push_branch_edit(path, "CRLF rules")
+        (self.template / "AGENTS.md").write_text(TEMPLATE_AGENTS.replace(
+            "Template text immediately before project rules.",
+            "Changed text immediately before project rules."))
+        self.template_commit("text before rules")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        merged = self.branch_bytes("AGENTS.md")
+        self.assertIn(rules, merged)
+        self.assertIn(b"Changed text immediately before project rules.", merged)
+
+    def test_template_change_inside_kept_section_keeps_project_text(self) -> None:
+        path = self.open_reviewed_upgrade()
+        agents = (path / "AGENTS.md").read_text().replace(
+            project_rules_section((path / "AGENTS.md").read_text()),
+            "## Project Rules\nProject-owned rules.\n")
+        (path / "AGENTS.md").write_text(agents)
+        self.push_branch_edit(path, "Project rules")
+        (self.template / "AGENTS.md").write_text(TEMPLATE_AGENTS.replace(
+            "Starter project rules from the template.", "Changed starter rules."))
+        self.template_commit("changed starter rules")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        merged = self.branch_file("AGENTS.md")
+        self.assertIn("Project-owned rules.", merged)
+        self.assertNotIn("Changed starter rules.", merged)
+
+    def test_project_rules_without_final_newline_survive(self) -> None:
+        last = TEMPLATE_AGENTS.split("## Tail")[0]
+        (self.template / "AGENTS.md").write_text(last)
+        self.template_commit("rules last")
+        path = self.open_reviewed_upgrade()
+        text = (path / "AGENTS.md").read_bytes()
+        start = text.index(b"## Project Rules")
+        (path / "AGENTS.md").write_bytes(text[:start] + b"## Project Rules\nKeep this.")
+        self.push_branch_edit(path, "Rules without newline")
+        (self.template / "AGENTS.md").write_text(last.replace(
+            "Template text immediately before project rules.",
+            "Changed text immediately before project rules."))
+        self.template_commit("text before rules")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        merged = self.branch_bytes("AGENTS.md")
+        self.assertTrue(merged.endswith(b"## Project Rules\nKeep this."))
+        self.assertIn(b"Changed text immediately before project rules.", merged)
+
+    def test_renamed_kept_heading_is_an_outside_edit(self) -> None:
+        path = self.open_reviewed_upgrade()
+        (path / "AGENTS.md").write_text((path / "AGENTS.md").read_text().replace("## Project Rules",
+                                                                                 "## House Rules"))
+        self.push_branch_edit(path, "Rename kept heading")
+        (self.template / "AGENTS.md").write_text(TEMPLATE_AGENTS.replace("New template text.", "Newer."))
+        self.template_commit("newer agents")
+        before = self.snapshot(path)
+        result = self.run_tri("upgrade")
+        self.assert_refused_unchanged(path, before, result)
+        self.assertIn("AGENTS.md", result.stderr)
+
+    def test_manual_steps_then_upgrade_reports_nothing_to_add(self) -> None:
+        path = self.open_reviewed_upgrade()
+        (path / ".codex" / "agents" / "reviewer.toml").write_text("project reviewer\n")
+        self.push_branch_edit(path, "Keep reviewer settings")
+        (self.template / ".codex" / "agents" / "reviewer.toml").write_text("reviewer v3\n")
+        self.template_commit("template reviewer")
+        failed = self.run_tri("upgrade")
+        self.assertEqual(failed.returncode, 1)
+        commands = [line for line in failed.stderr.splitlines()
+                    if line.startswith("gh ") or line.startswith("git ")]
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        gh = bindir / "gh"
+        gh.write_text(f"#!/bin/sh\nexec {sys.executable} {FAKE_GH} \"$@\"\n")
+        gh.chmod(0o755)
+        env = git_env({**GIT_IDENTITY, "PATH": f"{bindir}:{os.environ['PATH']}",
+                       "FAKE_GH_STATE": str(self.tmp / "state.json"),
+                       "FAKE_GH_LOG": str(self.log)})
+        (self.tmp / "state.json").write_text(json.dumps(self.state))
+        for command in commands:
+            applied = subprocess.run(command, shell=True, cwd=path, env=env, capture_output=True, text=True)
+            if applied.returncode != 0 and "apply --3way" in command:
+                conflicted = git(path, "diff", "--name-only", "--diff-filter=U")
+                for name in conflicted.splitlines():
+                    target = path / name
+                    if name == ".codex/agents/reviewer.toml":
+                        target.write_text("reviewer v3\n")
+                    git(path, "add", "--", name)
+                continue
+            self.assertEqual(applied.returncode, 0, applied.stderr + applied.stdout + command)
+        git(path, "add", "-A")
+        if git(path, "diff", "--cached", "--quiet") != "":
+            pass
+        status = git(path, "status", "--porcelain")
+        if status:
+            git(path, "commit", "-q", "-m",
+                f"Upgrade Triforce files from owner/template@{self.sha}")
+            git(path, "push", "-q")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertIn("nothing to add", result.stdout)
+
+    def test_docs_no_longer_say_any_foreign_commit_stops_upgrade(self) -> None:
+        docs = (ROOT / "docs" / "triforce.md").read_text()
+        self.assertNotIn("commits `upgrade` did not make, or ignored files", docs)
+        self.assertIn("Kept edits made on this branch", docs)
+        usage = self.run_tri("upgrade", "--help")
+        self.assertIn("edit made on the branch is kept", usage.stdout + usage.stderr)
+        source = (ROOT / "scripts" / "triforce").read_text()
+        self.assertIn("an edit made on the branch is kept when", source)
 
 
 class Check(TriforceTestCase):
