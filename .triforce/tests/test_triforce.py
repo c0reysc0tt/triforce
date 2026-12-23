@@ -1362,6 +1362,158 @@ class Review(TriforceTestCase):
         self.assertIn("label gate create exploded", result.stderr)
         self.assertFalse([c for c in self.calls() if c["args"][:2] == ["pr", "edit"]])
 
+    def posted_review(self) -> bool:
+        return any(c["args"][:3] == ["api", "--method", "POST"] for c in self.calls())
+
+    def added_labels(self) -> list[str]:
+        names = []
+        for call in self.calls():
+            args = call["args"]
+            if args[:2] == ["pr", "edit"] and "--add-label" in args:
+                names.append(args[args.index("--add-label") + 1])
+        return names
+
+    def test_approve_refuses_when_head_moves_before_label(self) -> None:
+        moved = "bbbbbbbbbbbbbbbb"
+        self.state["pr_view_heads"] = [self.HEAD, moved]
+        self.state["pr_labels"] = ["review-changes"]
+        result = self.run_tri("review", "12", "--verdict", "approve", "--sha", "abcdef1",
+                              "--body-file", "-", stdin="Looks good.\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(self.HEAD, result.stderr)
+        self.assertIn(moved, result.stderr)
+        self.assertIn("Review the new commits", result.stderr)
+        self.assertTrue(self.posted_review())
+        self.assertEqual(self.added_labels(), [])
+        self.assertEqual(self.state_after()["pr_labels"], [])
+
+    def test_approve_removes_label_when_head_moves_after_label(self) -> None:
+        moved = "bbbbbbbbbbbbbbbb"
+        self.state["pr_view_heads"] = [self.HEAD, self.HEAD, moved]
+        result = self.run_tri("review", "12", "--verdict", "approve", "--sha", self.HEAD,
+                              "--body-file", "-", stdin="Looks good.\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(self.HEAD, result.stderr)
+        self.assertIn(moved, result.stderr)
+        self.assertIn("Review the new commits", result.stderr)
+        self.assertTrue(self.posted_review())
+        self.assertEqual(self.added_labels(), ["review-approved"])
+        self.assertNotIn("review-approved", self.state_after().get("pr_labels", []))
+        self.assertNotIn("review-changes", self.state_after().get("pr_labels", []))
+
+    def test_approve_keeps_label_when_head_returns_to_reviewed_sha(self) -> None:
+        self.state["pr_view_heads"] = [self.HEAD, self.HEAD, self.HEAD]
+        result = self.run_tri("review", "12", "--verdict", "approve", "--sha", "abcdef1",
+                              "--body-file", "-", stdin="Looks good.\n")
+        self.assertOk(result)
+        self.assertEqual(self.added_labels(), ["review-approved"])
+
+    def test_approve_removes_label_when_head_cannot_be_read_after_label(self) -> None:
+        self.state["pr_view_fail_on"] = 3
+        result = self.run_tri("review", "12", "--verdict", "approve", "--sha", self.HEAD,
+                              "--body-file", "-", stdin="Looks good.\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not read the head", result.stderr)
+        self.assertTrue(self.posted_review())
+        self.assertNotIn("review-approved", self.state_after().get("pr_labels", []))
+
+    def test_approve_does_not_label_when_head_cannot_be_read_before_label(self) -> None:
+        self.state["pr_view_fail_on"] = 2
+        result = self.run_tri("review", "12", "--verdict", "approve", "--sha", self.HEAD,
+                              "--body-file", "-", stdin="Looks good.\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not read the head", result.stderr)
+        self.assertTrue(self.posted_review())
+        self.assertEqual(self.added_labels(), [])
+
+    def test_approve_reports_when_stale_label_cannot_be_removed(self) -> None:
+        moved = "bbbbbbbbbbbbbbbb"
+        self.state["pr_view_heads"] = [self.HEAD, self.HEAD, moved]
+        self.state["pr_edit_remove_fail"] = True
+        result = self.run_tri("review", "12", "--verdict", "approve", "--sha", self.HEAD,
+                              "--body-file", "-", stdin="Looks good.\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("review-approved may be on an unreviewed head", result.stderr)
+        self.assertIn("removed by hand", result.stderr)
+        self.assertTrue(self.posted_review())
+
+    def fail_label_edit_after_add(self, error: str = "could not remove review-changes") -> None:
+        self.state["pr_labels"] = ["review-changes"]
+        self.state["pr_edit_fail_after_add"] = True
+        self.state["pr_edit_error"] = error
+
+    def test_approve_cleans_up_when_label_edit_fails_after_add_and_head_moved(self) -> None:
+        moved = "bbbbbbbbbbbbbbbb"
+        self.state["pr_view_heads"] = [self.HEAD, self.HEAD, moved]
+        self.fail_label_edit_after_add()
+        result = self.run_tri("review", "12", "--verdict", "approve", "--sha", self.HEAD,
+                              "--body-file", "-", stdin="Looks good.\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(self.HEAD, result.stderr)
+        self.assertIn(moved, result.stderr)
+        self.assertIn("Review the new commits", result.stderr)
+        self.assertIn("could not remove review-changes", result.stderr)
+        self.assertTrue(self.posted_review())
+        self.assertEqual(self.added_labels(), ["review-approved"])
+        self.assertNotIn("review-approved", self.state_after().get("pr_labels", []))
+        self.assertNotIn("review-changes", self.state_after().get("pr_labels", []))
+
+    def test_approve_cleans_up_when_label_edit_fails_after_add_and_head_unreadable(self) -> None:
+        self.state["pr_view_fail_on"] = 3
+        self.fail_label_edit_after_add("label edit exploded")
+        result = self.run_tri("review", "12", "--verdict", "approve", "--sha", self.HEAD,
+                              "--body-file", "-", stdin="Looks good.\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not read the head", result.stderr)
+        self.assertIn("label edit exploded", result.stderr)
+        self.assertTrue(self.posted_review())
+        self.assertEqual(self.added_labels(), ["review-approved"])
+        self.assertNotIn("review-approved", self.state_after().get("pr_labels", []))
+        self.assertNotIn("review-changes", self.state_after().get("pr_labels", []))
+
+    def test_approve_leaves_labels_when_label_edit_fails_after_add_and_head_unchanged(self) -> None:
+        self.fail_label_edit_after_add()
+        result = self.run_tri("review", "12", "--verdict", "approve", "--sha", self.HEAD,
+                              "--body-file", "-", stdin="Looks good.\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not remove review-changes", result.stderr)
+        self.assertNotIn("Review the new commits", result.stderr)
+        self.assertTrue(self.posted_review())
+        self.assertEqual(self.added_labels(), ["review-approved"])
+        self.assertEqual(self.state_after().get("pr_labels", []), ["review-changes", "review-approved"])
+        removes = [c["args"] for c in self.calls()
+                   if c["args"][:2] == ["pr", "edit"] and "--add-label" not in c["args"]]
+        self.assertEqual(removes, [])
+
+    def test_approve_includes_edit_error_when_cleanup_after_partial_label_fails(self) -> None:
+        moved = "bbbbbbbbbbbbbbbb"
+        self.state["pr_view_heads"] = [self.HEAD, self.HEAD, moved]
+        self.fail_label_edit_after_add()
+        self.state["pr_edit_remove_fail"] = True
+        result = self.run_tri("review", "12", "--verdict", "approve", "--sha", self.HEAD,
+                              "--body-file", "-", stdin="Looks good.\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(self.HEAD, result.stderr)
+        self.assertIn(moved, result.stderr)
+        self.assertIn("could not remove review-changes", result.stderr)
+        self.assertIn("review-approved may be on an unreviewed head", result.stderr)
+        self.assertIn("removed by hand", result.stderr)
+        self.assertTrue(self.posted_review())
+        self.assertIn("review-approved", self.state_after().get("pr_labels", []))
+
+    def test_changes_does_not_recheck_when_head_moves(self) -> None:
+        moved = "bbbbbbbbbbbbbbbb"
+        self.state["pr_view_heads"] = [self.HEAD, moved, moved]
+        result = self.run_tri("review", "12", "--verdict", "changes", "--sha", self.HEAD,
+                              "--body-file", "-", stdin="Fix it.")
+        self.assertOk(result)
+        views = [c for c in self.calls() if c["args"][:2] == ["pr", "view"]]
+        self.assertEqual(len(views), 1)
+        self.assertEqual(self.added_labels(), ["review-changes"])
+
+    def state_after(self) -> dict:
+        return json.loads((self.tmp / "state.json").read_text())
+
 
 class SetupBoard(TriforceTestCase):
     def test_creates_board_with_statuses(self) -> None:

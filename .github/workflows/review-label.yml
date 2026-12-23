@@ -1,10 +1,12 @@
-# An approval covers only the head it reviewed: new commits on a pull request
-# labelled review-approved remove the label until the Reviewer reviews again.
+# review-approved means the Reviewer approved the current head. On new commits
+# and on label changes the job reads live reviews, head and labels. If the pull
+# request carries review-approved and that head has no latest APPROVE verdict
+# record, the label is removed. The job never adds a label.
 name: Review label
 
 on:
   pull_request:
-    types: [synchronize]
+    types: [synchronize, labeled]
 
 permissions:
   pull-requests: write
@@ -12,11 +14,121 @@ permissions:
 
 jobs:
   clear-stale-approval:
-    if: contains(github.event.pull_request.labels.*.name, 'review-approved')
     runs-on: ubuntu-latest
     steps:
-      - run: gh pr edit "$PR" --repo "$REPO" --remove-label review-approved
-        env:
+      - env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          pr = os.environ["PR"]
+          repo = os.environ["REPO"]
+
+          def gh_out(*args):
+              result = subprocess.run(["gh", *args], capture_output=True, text=True)
+              if result.returncode != 0:
+                  detail = (result.stderr or result.stdout).strip()
+                  print(detail or "gh failed", file=sys.stderr)
+                  sys.exit(1)
+              return result.stdout
+
+          def fail(message):
+              print(message, file=sys.stderr)
+              sys.exit(1)
+
+          def load_json(raw, what):
+              try:
+                  return json.loads(raw)
+              except json.JSONDecodeError:
+                  fail(f"could not read the pull request {what}")
+
+          reviews = []
+          page = 1
+          while True:
+              raw = gh_out("api", f"repos/{repo}/pulls/{pr}/reviews?per_page=100&page={page}")
+              batch = load_json(raw, "reviews")
+              if not isinstance(batch, list):
+                  fail("could not read the pull request reviews")
+              reviews.extend(batch)
+              if len(batch) < 100:
+                  break
+              page += 1
+
+          head_data = load_json(
+              gh_out("pr", "view", pr, "--repo", repo, "--json", "headRefOid"),
+              "head",
+          )
+          head = head_data.get("headRefOid") if isinstance(head_data, dict) else None
+          if not isinstance(head, str) or not head:
+              fail("could not read the pull request head")
+
+          labels_data = load_json(
+              gh_out("pr", "view", pr, "--repo", repo, "--json", "labels"),
+              "labels",
+          )
+          if not isinstance(labels_data, dict) or not isinstance(labels_data.get("labels"), list):
+              fail("could not read the pull request labels")
+          labels = [item.get("name") for item in labels_data["labels"] if isinstance(item, dict)]
+
+          if "review-approved" not in labels:
+              sys.exit(0)
+
+          def verdict_record(body):
+              if not isinstance(body, str):
+                  return None
+              text = body.replace("\r\n", "\n").replace("\r", "\n").rstrip()
+              lines = text.split("\n")
+              if len(lines) < 2:
+                  return None
+              verdict, reviewed = lines[-2], lines[-1]
+              if verdict not in ("Verdict: APPROVE", "Verdict: CHANGES REQUESTED"):
+                  return None
+              prefix = "Reviewed head: "
+              if not reviewed.startswith(prefix):
+                  return None
+              sha = reviewed[len(prefix):]
+              if not sha or any(ch.isspace() for ch in sha):
+                  return None
+              return verdict, sha
+
+          latest = None
+          for review in reviews:
+              if not isinstance(review, dict):
+                  continue
+              parsed = verdict_record(review.get("body"))
+              if parsed is None or parsed[1] != head:
+                  continue
+              key = (review.get("submitted_at") or "", review.get("id") or 0)
+              if latest is None or key >= latest[0]:
+                  latest = (key, parsed[0])
+
+          if latest is not None and latest[1] == "Verdict: APPROVE":
+              sys.exit(0)
+
+          result = subprocess.run(
+              ["gh", "pr", "edit", pr, "--repo", repo, "--remove-label", "review-approved"],
+              capture_output=True,
+              text=True,
+          )
+          if result.returncode == 0:
+              sys.exit(0)
+
+          labels_data = load_json(
+              gh_out("pr", "view", pr, "--repo", repo, "--json", "labels"),
+              "labels",
+          )
+          if not isinstance(labels_data, dict) or not isinstance(labels_data.get("labels"), list):
+              fail("could not read the pull request labels")
+          labels = [item.get("name") for item in labels_data["labels"] if isinstance(item, dict)]
+          if "review-approved" not in labels:
+              sys.exit(0)
+          detail = (result.stderr or result.stdout).strip()
+          fail(detail or "could not remove review-approved")
+          PY

@@ -23,7 +23,7 @@ Severities:
 - **nice-to-fix** never blocks: clarity, naming, style, small simplifications.
 When unsure between must-fix and should-fix, describe the concrete situation in which it would bite; if you cannot name one a real user would meet, it is should-fix.
 5. Post it: scripts/triforce review <n> --verdict approve|changes --sha <head SHA you reviewed> --body-file <file or -> [--comments <file>]
-   It posts one review, appends the verdict line and reviewed head, and sets the review-approved or review-changes label. If it reports a newer head, review the new commits and post again.
+   It posts one review, appends the verdict line and reviewed head, and sets the review-approved or review-changes label. An approval re-reads the head before and after labelling. If it reports a newer head, the command tries to remove the labels: review the new commits and post again. If it reports that the removal failed, the Reviewer removes `review-approved` by hand.
 6. Tell the Owner the verdict and the PR link.
 
 On a re-review, start from your earlier findings. Read the full diff against the default branch, not just the new commits. Confirm each claimed fix in the code at the new head; do not rely on the Worker's summary. List the PR's review threads with

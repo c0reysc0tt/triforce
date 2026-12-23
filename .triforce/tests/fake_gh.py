@@ -81,7 +81,45 @@ if head == ["label", "create"]:
     labels.append({"name": name, "color": color, "description": description})
     save()
     sys.exit(0)
-if head in (["project", "item-edit"], ["project", "link"], ["pr", "edit"]):
+if head in (["project", "item-edit"], ["project", "link"]):
+    sys.exit(0)
+if head == ["pr", "edit"]:
+    if state.get("pr_edit_fail"):
+        fail(state.get("pr_edit_error", "pull request edit failed"))
+    if state.get("drop_label_before_remove") and "--remove-label" in args:
+        labels = [name for name in state.get("pr_labels", []) if name != "review-approved"]
+        state["pr_labels"] = labels
+        save()
+    labels = list(state.get("pr_labels", []))
+    index = 0
+    added = False
+    while index < len(args):
+        if args[index] == "--add-label" and index + 1 < len(args):
+            name = args[index + 1]
+            if name not in labels:
+                labels.append(name)
+            added = True
+            index += 2
+            continue
+        if args[index] == "--remove-label" and index + 1 < len(args):
+            if added and state.get("pr_edit_fail_after_add"):
+                state["pr_labels"] = labels
+                save()
+                fail(state.get("pr_edit_error", "could not remove the other review label"))
+            name = args[index + 1]
+            if state.get("pr_edit_remove_fail") and name == "review-approved":
+                fail(state.get("pr_edit_remove_error", "could not remove review-approved"))
+            if name in labels:
+                labels.remove(name)
+            index += 2
+            continue
+        index += 1
+    if added and state.get("pr_edit_fail_after_add"):
+        state["pr_labels"] = labels
+        save()
+        fail(state.get("pr_edit_error", "label edit failed after adding the label"))
+    state["pr_labels"] = labels
+    save()
     sys.exit(0)
 if head == ["api", "user"]:
     out({"login": "owner"})
@@ -91,6 +129,34 @@ if head == ["api", "graphql"]:
         out({"data": {"user": {"projectV2": {"workflows": {"nodes": nodes}}}}})
     out({"data": {}})
 if args and args[0] == "api":
+    method = "GET"
+    path = None
+    index = 1
+    while index < len(args):
+        token = args[index]
+        if token in ("--method", "-X") and index + 1 < len(args):
+            method = args[index + 1]
+            index += 2
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        path = token
+        break
+    if method == "GET" and path and "/pulls/" in path and path.split("?", 1)[0].endswith("/reviews"):
+        if state.get("reviews_fail"):
+            fail(state.get("reviews_error", "could not read reviews"))
+        query = path.split("?", 1)[1] if "?" in path else ""
+        params = dict(part.split("=", 1) for part in query.split("&") if "=" in part)
+        page = int(params.get("page", "1"))
+        per_page = int(params.get("per_page", "30"))
+        reviews = state.get("reviews", [])
+        start = (page - 1) * per_page
+        out(reviews[start:start + per_page])
+    if method == "POST" and path and path.endswith("/reviews"):
+        state["review_posted"] = True
+        save()
+        out({})
     out({})
 if head == ["pr", "list"]:
     limit = int(args[args.index("--limit") + 1]) if "--limit" in args else 30
@@ -109,7 +175,31 @@ if head == ["repo", "clone"]:
     subprocess.run(["git", "clone", "-q", state["template_path"], args[3]], check=True)
     sys.exit(0)
 if head == ["pr", "view"]:
-    out({"headRefOid": state.get("head", "")})
+    count = int(state.get("pr_view_count", 0)) + 1
+    state["pr_view_count"] = count
+    save()
+    fail_on = state.get("pr_view_fail_on")
+    if fail_on is not None and count >= int(fail_on):
+        fail(state.get("pr_view_error", "could not read pull request"))
+    fields = []
+    if "--json" in args:
+        fields = args[args.index("--json") + 1].split(",")
+    fail_fields = state.get("pr_view_fail_fields") or []
+    if any(field in fail_fields for field in fields):
+        fail(state.get("pr_view_error", "could not read pull request"))
+    heads = state.get("pr_view_heads")
+    if isinstance(heads, list) and heads:
+        sha = heads[count - 1] if count <= len(heads) else heads[-1]
+    else:
+        sha = state.get("head", "")
+        if state.get("review_posted") and "head_after_review" in state:
+            sha = state["head_after_review"]
+    payload = {}
+    if not fields or "headRefOid" in fields:
+        payload["headRefOid"] = sha
+    if "labels" in fields:
+        payload["labels"] = [{"name": name} for name in state.get("pr_labels", [])]
+    out(payload)
 if head == ["pr", "checks"]:
     print(state.get("checks_output", "build\tpass"))
     sys.exit(state.get("checks_rc", 0))
