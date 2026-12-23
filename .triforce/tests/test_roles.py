@@ -285,6 +285,61 @@ class Roles(unittest.TestCase):
         )
         self.assertNotIn("| Worker | Cursor \\ |", merged)
 
+    def test_tool_bindings_keeps_final_escaped_pipe(self) -> None:
+        tri = self.load_triforce()
+        template = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        closed = template.replace(
+            "| Role | Tool | Role file | Role profile | Spec gate hook |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| Planner | Claude Code | `.agents/roles/planner.md` | `.claude/agents/tpo.md` | `.claude/settings.json` |\n"
+            "| Worker | OpenCode | `.agents/roles/worker.md` | `.opencode/agents/worker.md` | `.opencode/plugins/spec-gate.js` |\n"
+            "| Reviewer | Codex | `.agents/roles/reviewer.md` | `.codex/agents/reviewer.toml` | `.codex/hooks.json` |\n",
+            "| role | tool | role profile | spec gate hook |\n"
+            "| --- | --- | --- | --- |\n"
+            "| Planner | Claude Code | `.claude/agents/tpo.md` | `.claude/settings.json` |\n"
+            "| Worker | Cursor | `.custom/worker.md` | Local \\| |\n"
+            "| Reviewer | Codex | `.codex/agents/reviewer.toml` | `.codex/hooks.json` |\n",
+        )
+        opened = closed.replace(
+            "| role | tool | role profile | spec gate hook |\n"
+            "| --- | --- | --- | --- |\n"
+            "| Planner | Claude Code | `.claude/agents/tpo.md` | `.claude/settings.json` |\n"
+            "| Worker | Cursor | `.custom/worker.md` | Local \\| |\n"
+            "| Reviewer | Codex | `.codex/agents/reviewer.toml` | `.codex/hooks.json` |\n",
+            "| role | tool | role profile | spec gate hook\n"
+            "| --- | --- | --- | ---\n"
+            "| Planner | Claude Code | `.claude/agents/tpo.md` | `.claude/settings.json`\n"
+            "| Worker | Cursor | `.custom/worker.md` | Local \\|\n"
+            "| Reviewer | Codex | `.codex/agents/reviewer.toml` | `.codex/hooks.json`\n",
+        )
+        for project in (closed, opened):
+            merged = tri.merge_agents(template, project)
+            self.assertIn(
+                "| Worker | Cursor | `.agents/roles/worker.md` | `.custom/worker.md` | Local \\| |",
+                merged,
+            )
+            self.assertNotIn("| Local \\ |", merged)
+
+    def test_project_commands_keeps_final_escaped_pipe_without_closing_delimiter(self) -> None:
+        tri = self.load_triforce()
+        template = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        project = template.replace(
+            "| Purpose | Command |\n"
+            "| --- | --- |\n"
+            "| Install / setup | _not set_ |\n"
+            "| Format check | _not set_ |\n"
+            "| Lint (fast) | _not set_ |\n"
+            "| Unit tests (fast) | _not set_ |\n"
+            "| Full test suite | _not set_ |\n"
+            "| Build / run | _not set_ |\n",
+            "| purpose | command\n"
+            "| --- | ---\n"
+            "| Lint (fast) | echo lint-ran \\| cat \\|\n",
+        )
+        merged = tri.merge_agents(template, project)
+        self.assertIn("| Lint (fast) | echo lint-ran \\| cat \\| |", merged)
+        self.assertNotIn("| Lint (fast) | echo lint-ran \\| cat \\ |", merged)
+
     def test_agents_choosing_a_role(self) -> None:
         text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
         self.assertTrue(text.startswith("# Project Engineering & Spec Workflow Rules\n"))
