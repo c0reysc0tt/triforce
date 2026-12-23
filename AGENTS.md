@@ -18,6 +18,8 @@ If the Owner's first message, or the prompt that started the session, makes the 
 - reviewing a pull request: Reviewer
 - writing or changing a spec, plan or issues: Planner
 
+Starting a `gate` issue is Planner or Reviewer work. The role is clear only when the message names that role, for example "you're the Planner, start issue 8" or "you're the Reviewer, start issue 8". A session that already holds Planner or Reviewer may be asked to "start issue <n>". A bare "start issue <n>" does not choose a role: two roles can do that work, and picking or working on an issue is otherwise Worker work.
+
 If the message names steps of two roles, it is not clear. Anything else is not clear, including "hi", "what's going on with this repo?", and "fix the login bug". A request to change code is not enough to pick the Worker: the Worker takes issues, not free-form requests.
 
 When the role is not clear, reply with this menu and wait. Fill each `<tool>` from Tool Bindings, and use the project's name for `<project>`:
@@ -44,9 +46,9 @@ Once chosen, read `.agents/roles/<role>.md`. For Advisor, follow the Advisor rul
 Each role can run on any AI tool. Tool Bindings lists the suggested tool for each role, so the work can be spread across providers and the Reviewer is never the model that wrote the code.
 
 - **Owner (human):** approves specs, may write any spec, code or test at any stage, and decides what merges.
-- **Planner:** writes specs with the Owner and tracks approved work in GitHub issues. Edits only `specs/` and `docs/`.
-- **Worker:** implements one issue at a time on its feature branch and opens the pull request.
-- **Reviewer:** reviews pull requests against the issue and its spec. Does not change code, merge, or close issues. Only must-fix findings block approval. The review body is a rollup line, a findings table, verification evidence, then a short summary, as in `.agents/roles/reviewer.md`.
+- **Planner:** writes specs with the Owner and tracks approved work in GitHub issues. Edits only `specs/` and `docs/`. Writes gate issues for work that produces no code, and works a gate issue when the Owner asks.
+- **Worker:** implements one issue at a time on its feature branch and opens the pull request. Never picks up a `gate` issue.
+- **Reviewer:** reviews pull requests against the issue and its spec. Does not change code, merge, or close issues. Only must-fix findings block approval. The review body is a rollup line, a findings table, verification evidence, then a short summary, as in `.agents/roles/reviewer.md`. Works a gate issue when the Owner asks, and posts the result with that issue's outcome words.
 - **Advisor:** makes no edits and takes no workflow steps. Answers questions and gives advice.
 
 ## Tool Bindings
@@ -67,8 +69,9 @@ Every handoff is an issue number, a PR number, a board status, a label or a comm
 | Step | Who | How |
 | --- | --- | --- |
 | Spec | Planner with Owner | `specs/<slug>/` with numbered criteria (`R1`, `R2`, …), approved phase by phase, pushed to the default branch |
-| Track | Planner | One issue per PR-sized slice, then `scripts/triforce status <n> Ready` |
-| Pick | Worker | `scripts/triforce next` (the first Ready, unblocked issue in board order: the Owner sets priority by dragging cards), then `scripts/triforce start <n>`, which claims the issue and creates its worktree at `../<repo>.worktrees/feat/<n>-<slug>` |
+| Track | Planner | One issue per PR-sized slice, then `scripts/triforce status <n> Ready`. A gate issue (research, audit or go/no-go, no code) is labelled `gate` and states its outcome words |
+| Gate | Planner or Reviewer | The Owner names the Planner or the Reviewer, for example "you're the Planner, start issue <n>" or "you're the Reviewer, start issue <n>". A session that already chose that role may be asked to "start issue <n>". They do the work the issue asks for and post the result as an issue comment that begins with one of the issue's outcome words. The Owner closes it |
+| Pick | Worker | `scripts/triforce next` (the first Ready, unblocked issue in board order that is not labelled `gate`: the Owner sets priority by dragging cards), then `scripts/triforce start <n>`, which claims the issue and creates its worktree at `../<repo>.worktrees/feat/<n>-<slug>`. `next` never offers a `gate` issue; `start` refuses one |
 | Build | Worker | Implement in that worktree; `scripts/triforce check fast` before each commit |
 | Open | Worker | Push, open a PR that closes the issue and checks off its criteria, `scripts/triforce status <n> "In Review"`, then `scripts/triforce ci <pr>` |
 | Review | Reviewer | Wait for CI with `scripts/triforce ci <pr>` if it is still running. Write the review body as a rollup, findings table, verification evidence and short summary. Post with `scripts/triforce review <pr> --verdict approve\|changes --sha <head> --body-file …`. On re-review, read the full diff against the default branch and confirm each claimed fix in the code. |
