@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_check_spec_gate import ROOT, git
+from test_check_spec_gate import ROOT, git, git_env
 
 TRIFORCE = ROOT / "scripts" / "triforce"
 FAKE_GH = Path(__file__).resolve().parent / "fake_gh.py"
@@ -91,8 +91,8 @@ class TriforceTestCase(unittest.TestCase):
                 env: dict | None = None) -> subprocess.CompletedProcess:
         state_file = self.tmp / "state.json"
         state_file.write_text(json.dumps(self.state))
-        full_env = {**os.environ, **GIT_IDENTITY, "TRIFORCE_GH": str(FAKE_GH), "FAKE_GH_STATE": str(state_file),
-                    "FAKE_GH_LOG": str(self.log), "TRIFORCE_CI_APPEAR_SECONDS": "0", **(env or {})}
+        full_env = git_env({**GIT_IDENTITY, "TRIFORCE_GH": str(FAKE_GH), "FAKE_GH_STATE": str(state_file),
+                            "FAKE_GH_LOG": str(self.log), "TRIFORCE_CI_APPEAR_SECONDS": "0", **(env or {})})
         return subprocess.run([sys.executable, str(TRIFORCE), *args], cwd=cwd or self.repo,
                               capture_output=True, text=True, input=stdin, env=full_env)
 
@@ -787,6 +787,39 @@ class Upgrade(TriforceTestCase):
         self.assertIn("holds ignored files", str(caught.exception))
         self.assertEqual((folder / "local.md").read_text(), "mine\n")
 
+    def test_copy_file_refuses_folder_destination(self) -> None:
+        tri = load_triforce()
+        root = self.tmp / "wt"
+        folder = root / "docs" / "triforce.md"
+        folder.mkdir(parents=True)
+        git(root, "init", "-q")
+        (folder / "keep.txt").write_text("tracked\n")
+        commit_all(root, "folder")
+        (root / ".git" / "info" / "exclude").write_text("triforce.md\n")
+        ignored = folder / "triforce.md"
+        ignored.write_text("mine\n")
+        source = self.tmp / "triforce.md"
+        source.write_text("template\n")
+        with self.assertRaises(tri.Fail) as caught:
+            tri.copy_file(source, folder, root)
+        self.assertIn("that path is a folder", str(caught.exception))
+        self.assertEqual(ignored.read_text(), "mine\n")
+        self.assertEqual((folder / "keep.txt").read_text(), "tracked\n")
+
+    def test_copy_file_refuses_file_as_parent_folder(self) -> None:
+        tri = load_triforce()
+        root = self.tmp / "wt"
+        root.mkdir()
+        git(root, "init", "-q")
+        (root / "scripts").write_text("not a folder\n")
+        commit_all(root, "file")
+        source = self.tmp / "triforce"
+        source.write_text("template\n")
+        with self.assertRaises(tri.Fail) as caught:
+            tri.copy_file(source, root / "scripts" / "triforce", root)
+        self.assertIn("is not a folder", str(caught.exception))
+        self.assertEqual((root / "scripts").read_text(), "not a folder\n")
+
     def test_retry_never_merges_over_ignored_files(self) -> None:
         path = self.failed_upgrade()
         (self.repo / ".git" / "info" / "exclude").write_text("later.txt\n")
@@ -811,6 +844,185 @@ class Upgrade(TriforceTestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("ignored files", result.stderr)
         self.assertEqual((path / "opencode.jsonc").read_text(), "mine\n")
+
+    def upgrade_worktree(self) -> Path:
+        path = self.tmp / "app.worktrees" / "triforce" / "upgrade"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        git(self.repo, "worktree", "add", "--quiet", "--no-track", "-b", UPGRADE, str(path), "main")
+        return path
+
+    def test_folder_destination_keeps_ignored_descendant(self) -> None:
+        docs = self.repo / "docs" / "triforce.md"
+        docs.mkdir(parents=True)
+        (docs / "keep.txt").write_text("tracked\n")
+        commit_all(self.repo, "docs folder")
+        git(self.repo, "push", "-q")
+        (self.template / "docs").mkdir(exist_ok=True)
+        (self.template / "docs" / "triforce.md").write_text("template guide\n")
+        commit_all(self.template, "template docs")
+        path = self.upgrade_worktree()
+        (self.repo / ".git" / "info" / "exclude").write_text("docs/triforce.md/triforce.md\n")
+        ignored = path / "docs" / "triforce.md" / "triforce.md"
+        ignored.write_text("OWNER SECRET\n")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue("ignored files" in result.stderr or "that path is a folder" in result.stderr,
+                        result.stderr)
+        self.assertEqual(ignored.read_text(), "OWNER SECRET\n")
+        self.assertEqual((path / "docs" / "triforce.md" / "keep.txt").read_text(), "tracked\n")
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_folder_destination_stops_upgrade(self) -> None:
+        docs = self.repo / "docs" / "triforce.md"
+        docs.mkdir(parents=True)
+        (docs / "keep.txt").write_text("tracked\n")
+        commit_all(self.repo, "docs folder")
+        git(self.repo, "push", "-q")
+        (self.template / "docs").mkdir(exist_ok=True)
+        (self.template / "docs" / "triforce.md").write_text("template guide\n")
+        commit_all(self.template, "template docs")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("that path is a folder", result.stderr)
+        path = self.tmp / "app.worktrees" / "triforce" / "upgrade"
+        self.assertEqual((path / "docs" / "triforce.md" / "keep.txt").read_text(), "tracked\n")
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_ignored_upgrade_path_is_still_committed(self) -> None:
+        (self.repo / ".gitignore").write_text("docs/triforce.md\n")
+        commit_all(self.repo, "ignore guide")
+        git(self.repo, "push", "-q")
+        (self.template / "docs").mkdir(exist_ok=True)
+        (self.template / "docs" / "triforce.md").write_text("template guide\n")
+        commit_all(self.template, "template docs")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file("docs/triforce.md"), "template guide")
+        [create] = self.pr_creates()
+        self.assertIn("`docs/triforce.md`", create[create.index("--body") + 1])
+
+    def test_ignored_sibling_survives_when_shipped_file_is_staged(self) -> None:
+        (self.repo / ".gitignore").write_text("docs/\n")
+        commit_all(self.repo, "ignore docs")
+        git(self.repo, "push", "-q")
+        (self.template / "docs").mkdir(exist_ok=True)
+        (self.template / "docs" / "triforce.md").write_text("template guide\n")
+        commit_all(self.template, "template docs")
+        path = self.upgrade_worktree()
+        (path / "docs").mkdir(exist_ok=True)
+        (path / "docs" / "notes.txt").write_text("owner notes\n")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file("docs/triforce.md"), "template guide")
+        self.assertEqual((path / "docs" / "notes.txt").read_text(), "owner notes\n")
+        self.assertNotIn("docs/notes.txt", git(self.repo, "ls-tree", "-r", "--name-only", f"origin/{UPGRADE}"))
+
+    def test_upgrade_stops_when_scripts_is_a_symlink(self) -> None:
+        (self.template / "scripts" / "triforce").write_text("template script\n")
+        commit_all(self.template, "template script")
+        path = self.upgrade_worktree()
+        owner = self.tmp / "owner-scripts"
+        owner.mkdir()
+        script = owner / "triforce"
+        script.write_text("OWNER SCRIPT\n")
+        os.symlink(owner, path / "scripts")
+        (self.repo / ".git" / "info" / "exclude").write_text("scripts\n")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("symlink", result.stderr)
+        self.assertEqual(script.read_text(), "OWNER SCRIPT\n")
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_upgrade_stops_when_docs_symlink_would_seed_review_lessons(self) -> None:
+        git(self.repo, "rm", "-q", "docs/review-lessons.md")
+        git(self.repo, "rm", "-q", "docs/README.md")
+        commit_all(self.repo, "no docs")
+        git(self.repo, "push", "-q")
+        path = self.upgrade_worktree()
+        owner = self.tmp / "owner-docs"
+        owner.mkdir()
+        lessons = owner / "review-lessons.md"
+        lessons.write_text("OWNER LESSONS\n")
+        os.symlink(owner, path / "docs")
+        (self.repo / ".git" / "info" / "exclude").write_text("docs\n")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("symlink", result.stderr)
+        self.assertEqual(lessons.read_text(), "OWNER LESSONS\n")
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_upgrade_stops_when_ignored_guide_uses_a_case_alias(self) -> None:
+        probe = self.tmp / "CaseProbe"
+        probe.write_text("x")
+        insensitive = (self.tmp / "caseprobe").exists()
+        probe.unlink()
+        if not insensitive:
+            self.skipTest("case-insensitive filesystem required")
+        (self.template / "docs").mkdir(exist_ok=True)
+        (self.template / "docs" / "triforce.md").write_text("template guide\n")
+        commit_all(self.template, "template docs")
+        path = self.upgrade_worktree()
+        guide = path / "docs" / "TRIFORCE.md"
+        guide.write_text("OWNER GUIDE\n")
+        (self.repo / ".git" / "info" / "exclude").write_text("docs/TRIFORCE.md\n")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ignored files", result.stderr)
+        self.assertEqual(guide.read_text(), "OWNER GUIDE\n")
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_upgrade_stops_when_ignored_review_lessons_uses_a_case_alias(self) -> None:
+        probe = self.tmp / "CaseProbe"
+        probe.write_text("x")
+        insensitive = (self.tmp / "caseprobe").exists()
+        probe.unlink()
+        if not insensitive:
+            self.skipTest("case-insensitive filesystem required")
+        git(self.repo, "rm", "-q", "docs/review-lessons.md")
+        commit_all(self.repo, "no lessons")
+        git(self.repo, "push", "-q")
+        path = self.upgrade_worktree()
+        lessons = path / "docs" / "REVIEW-LESSONS.md"
+        lessons.write_text("OWNER LESSONS\n")
+        (self.repo / ".git" / "info" / "exclude").write_text("docs/REVIEW-LESSONS.md\n")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ignored files", result.stderr)
+        self.assertEqual(lessons.read_text(), "OWNER LESSONS\n")
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_path_occupied_matches_case_alias_on_disk(self) -> None:
+        tri = load_triforce()
+        root = self.tmp / "case-root"
+        root.mkdir()
+        alias = root / ".GITHOOKS"
+        alias.mkdir()
+        hook = alias / "pre-commit"
+        hook.write_text("OWNER HOOK\n")
+        occupied = tri.path_occupied(root, ".githooks/pre-commit", ".GITHOOKS/pre-commit")
+        if tri.directory_case_insensitive(root):
+            self.assertTrue(occupied)
+            self.assertEqual(tri.resolve_disk_path(root, ".githooks/pre-commit"), hook)
+        else:
+            self.assertFalse(occupied)
+            self.assertIsNone(tri.resolve_disk_path(root, ".githooks/pre-commit"))
+        self.assertEqual(hook.read_text(), "OWNER HOOK\n")
+
+    def test_copy_file_refuses_symlink_ancestor(self) -> None:
+        tri = load_triforce()
+        root = self.tmp / "wt"
+        root.mkdir()
+        owner = self.tmp / "linked-docs"
+        owner.mkdir()
+        guide = owner / "triforce.md"
+        guide.write_text("OWNER GUIDE\n")
+        os.symlink(owner, root / "docs")
+        source = self.tmp / "triforce.md"
+        source.write_text("template\n")
+        with self.assertRaises(tri.Fail) as caught:
+            tri.copy_file(source, root / "docs" / "triforce.md", root)
+        self.assertIn("symlink", str(caught.exception))
+        self.assertEqual(guide.read_text(), "OWNER GUIDE\n")
 
     def test_up_to_date(self) -> None:
         for name in ("scripts/triforce", ".codex/agents/reviewer.toml",

@@ -35,5 +35,6 @@ When running subagents:
 ## Limits
 
 - Never push to or commit on the default branch, merge a PR, close an issue by hand, or change another issue's status.
+- Never commit with `--no-verify`.
 - Never edit `specs/<slug>/requirements.md` or `design.md`; propose spec changes to the Owner.
 - Never use the shell to write files the spec gate would block.

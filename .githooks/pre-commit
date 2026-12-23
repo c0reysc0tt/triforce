@@ -1,0 +1,6 @@
+#!/bin/sh
+# Run the fast Project Commands from the repository root before every commit.
+set -eu
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+exec python3 scripts/triforce check fast
