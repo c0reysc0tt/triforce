@@ -286,6 +286,9 @@ class InitProject(unittest.TestCase):
                         ignore=shutil.ignore_patterns("__pycache__"))
         (self.repo / "README.md").write_text("# Triforce template\n")
         (self.repo / "LICENSE").write_text("MIT License\n")
+        docs = self.repo / "docs"
+        docs.mkdir()
+        shutil.copy(ROOT / "docs" / "review-lessons.md", docs / "review-lessons.md")
         workflow = self.repo / ".github" / "workflows"
         workflow.mkdir(parents=True)
         (workflow / "template-checks.yml").write_text("template checks\n")
@@ -319,6 +322,10 @@ class InitProject(unittest.TestCase):
         readme = (self.repo / "README.md").read_text()
         self.assertTrue(readme.startswith("# my-app\n"))
         self.assertIn("docs/triforce.md", readme)
+        self.assertEqual(
+            (self.repo / "docs" / "review-lessons.md").read_text(),
+            (ROOT / "docs" / "review-lessons.md").read_text(),
+        )
         self.assertIn("Project Commands", result.stdout)
         self.assertIn("Board not set up", result.stdout)
         config = json.loads((self.repo / "triforce.json").read_text())

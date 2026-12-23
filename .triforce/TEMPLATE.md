@@ -53,7 +53,7 @@ CI runs these in `.github/workflows/template-checks.yml` with Python 3.9, the lo
 | `.github/workflows/ci.yml`, `.github/workflows/review-label.yml` | yes | CI (Project Commands) and the stale-approval label cleaner |
 | `.github/workflows/template-checks.yml` | no (deleted by `init-project`) | Template checks: compile, shellcheck, pyflakes, and the tests in `.triforce/tests/` |
 | `triforce.json` | yes (board `null` until `init-project`) | Which board the workflow uses |
-| `docs/` | yes | `README.md` starter and `triforce.md` (roles, setup, workflow, commands) |
+| `docs/` | yes | `README.md` starter, `triforce.md` (roles, setup, workflow, commands) and `review-lessons.md` (Worker self-check) |
 | `specs/` | yes (empty) | Project specs |
 | `README.md` | replaced by `init-project` | Template introduction |
 | `.triforce/` | no (deleted by `init-project`) | This file, design notes (`notes/`), status (`notes/status.md`), template tests (`tests/`) |

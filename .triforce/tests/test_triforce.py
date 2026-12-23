@@ -501,6 +501,7 @@ class Upgrade(TriforceTestCase):
             ".github/workflows/template-checks.yml": "template checks\n",
             ".triforce/TEMPLATE.md": "template_repo: owner/template\n",
             "docs/README.md": "template notes\n",
+            "docs/review-lessons.md": "template lessons\n",
             "AGENTS.md": TEMPLATE_AGENTS,
         }
         for name, text in files.items():
@@ -517,6 +518,7 @@ class Upgrade(TriforceTestCase):
         (self.repo / "AGENTS.md").write_text(agents)
         (self.repo / "docs").mkdir()
         (self.repo / "docs" / "README.md").write_text("project notes\n")
+        (self.repo / "docs" / "review-lessons.md").write_text("project lessons\n")
         (self.repo / ".github" / "workflows").mkdir(parents=True)
         (self.repo / ".github" / "workflows" / "ci.yml").write_text("project ci\n")
         config = json.loads((self.repo / "triforce.json").read_text())
@@ -538,6 +540,7 @@ class Upgrade(TriforceTestCase):
         self.assertEqual(self.branch_file(".agents/roles/reviewer.md"), "reviewer role v2")
         self.assertEqual(self.branch_file(".claude/skills/spec-workflow"), "../../.agents/skills/spec-workflow")
         self.assertEqual(self.branch_file("docs/README.md"), "project notes")
+        self.assertEqual(self.branch_file("docs/review-lessons.md"), "project lessons")
         self.assertEqual(self.branch_file(".github/workflows/ci.yml"), "project ci")
         self.assertNotIn(".github/workflows/template-checks.yml",
                          git(self.repo, "ls-tree", "-r", "--name-only", f"origin/{UPGRADE}"))
@@ -557,6 +560,47 @@ class Upgrade(TriforceTestCase):
         self.assertIn(f"owner/template/blob/{self.sha}/.github/workflows/ci.yml", body)
         self.assertEqual(create[create.index("--base") + 1], "main")
         self.assertEqual(git(self.repo, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+
+    def test_upgrade_seeds_missing_review_lessons(self) -> None:
+        git(self.repo, "rm", "-q", "docs/review-lessons.md")
+        commit_all(self.repo, "pre-feature project")
+        git(self.repo, "push", "-q")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file("docs/review-lessons.md"), "template lessons")
+        self.assertEqual(self.branch_file(".agents/roles/worker.md"), "worker v2")
+        [create] = self.pr_creates()
+        self.assertIn("`docs/review-lessons.md`", create[create.index("--body") + 1])
+
+    def test_upgrade_keeps_empty_review_lessons(self) -> None:
+        (self.repo / "docs" / "review-lessons.md").write_text("")
+        commit_all(self.repo, "empty lessons")
+        git(self.repo, "push", "-q")
+        result = self.run_tri("upgrade")
+        self.assertOk(result)
+        self.assertEqual(self.branch_file("docs/review-lessons.md"), "")
+
+    def test_upgrade_stops_when_review_lessons_path_is_ignored(self) -> None:
+        git(self.repo, "rm", "-q", "docs/review-lessons.md")
+        (self.repo / ".gitignore").write_text("docs/review-lessons.md\n")
+        commit_all(self.repo, "ignore lessons path")
+        git(self.repo, "push", "-q")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ignored files", result.stderr)
+        self.assertIn("docs/review-lessons.md", result.stderr)
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_upgrade_stops_when_review_lessons_path_is_a_folder(self) -> None:
+        git(self.repo, "rm", "-q", "docs/review-lessons.md")
+        (self.repo / "docs" / "review-lessons.md").mkdir()
+        (self.repo / "docs" / "review-lessons.md" / "notes.txt").write_text("keep\n")
+        commit_all(self.repo, "lessons path is a folder")
+        git(self.repo, "push", "-q")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not a file", result.stderr)
+        self.assertEqual(self.pr_creates(), [])
 
     def pr_creates(self) -> list[list[str]]:
         return [c["args"] for c in self.calls() if c["args"][:2] == ["pr", "create"]]

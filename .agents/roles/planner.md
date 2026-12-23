@@ -47,3 +47,7 @@ A gate issue states:
 - the `gate` label (`gh issue create` or `gh issue edit` with `--label gate`)
 
 The Worker never picks up a `gate` issue. The Owner starts this work by naming the Planner, for example "you're the Planner, start issue <n>", or by asking a session that already chose the Planner role to "start issue <n>". Do the work the issue asks for and post the result as an issue comment that begins with one of the issue's outcome words. Do not open a pull request, and do not use PR verdicts (`approve` / `changes`). The Owner closes the issue.
+
+## Review lessons
+
+Add a lesson to `docs/review-lessons.md` when the Owner asks, or when a merged pull request had findings the Reviewer tagged `pattern`. Keep each lesson short and general: a principle and a self-check. When a new lesson repeats an existing one, extend that lesson instead of adding a near-duplicate.
