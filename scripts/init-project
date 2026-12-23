@@ -53,6 +53,8 @@ else
   board_step="Board not set up (see the message above). Fix it, then run: python3 scripts/triforce setup-board"
 fi
 
+git config core.hooksPath .githooks
+
 cat <<EOF
 
 Initialised $name from the Triforce template.

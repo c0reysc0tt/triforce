@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_check_spec_gate import ROOT, git
+from test_check_spec_gate import ROOT, git, git_env
 
 TRIFORCE = ROOT / "scripts" / "triforce"
 FAKE_GH = Path(__file__).resolve().parent / "fake_gh.py"
@@ -91,8 +91,8 @@ class TriforceTestCase(unittest.TestCase):
                 env: dict | None = None) -> subprocess.CompletedProcess:
         state_file = self.tmp / "state.json"
         state_file.write_text(json.dumps(self.state))
-        full_env = {**os.environ, **GIT_IDENTITY, "TRIFORCE_GH": str(FAKE_GH), "FAKE_GH_STATE": str(state_file),
-                    "FAKE_GH_LOG": str(self.log), "TRIFORCE_CI_APPEAR_SECONDS": "0", **(env or {})}
+        full_env = git_env({**GIT_IDENTITY, "TRIFORCE_GH": str(FAKE_GH), "FAKE_GH_STATE": str(state_file),
+                            "FAKE_GH_LOG": str(self.log), "TRIFORCE_CI_APPEAR_SECONDS": "0", **(env or {})})
         return subprocess.run([sys.executable, str(TRIFORCE), *args], cwd=cwd or self.repo,
                               capture_output=True, text=True, input=stdin, env=full_env)
 

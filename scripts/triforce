@@ -10,7 +10,8 @@
   triforce clean [--yes]            Owner only: list merged worktrees, ignored files included;
                                     with --yes, remove them
   triforce status <issue> <status>  set an issue's board status: Ready, In Progress, In Review, Done
-  triforce check <fast|full|setup>  run the Project Commands from AGENTS.md
+  triforce check <fast|full|setup>  run the Project Commands from AGENTS.md;
+                                    setup also turns on the committed pre-commit hook
   triforce ci <pr>                  wait for the pull request's CI checks; non-zero exit if any fail
   triforce review <pr> --verdict approve|changes --sha <head> --body-file <file|->
                    [--comments <file>]
@@ -80,6 +81,7 @@ UPGRADE_FILES = (
     "scripts/check-spec-gate.py",
     "scripts/init-project",
     "scripts/triforce",
+    ".githooks/",
 )
 # AGENTS.md takes the template's text but keeps the project's own copy of these tables.
 AGENTS_KEPT_TABLES = ("## Tool Bindings", "## Project Commands")
@@ -453,9 +455,60 @@ def project_commands(text: str) -> dict[str, str | None]:
     return commands
 
 
+HOOKS_PATH = ".githooks"
+
+
+def git_work_tree_root() -> Path | None:
+    try:
+        result = run(["git", "rev-parse", "--show-toplevel"], cwd=Path.cwd(), check=False)
+    except Fail:
+        return None
+    if result.returncode != 0:
+        return None
+    text = result.stdout.strip()
+    return Path(text) if text else None
+
+
+def hooks_path_origin() -> tuple[str, str] | None:
+    """Effective core.hooksPath and the origin git reports, or None when unset."""
+    result = git("config", "--show-origin", "--get", "core.hooksPath", cwd=Path.cwd(), check=False)
+    if result.returncode != 0:
+        return None
+    line = result.stdout.rstrip("\n")
+    if "\t" in line:
+        origin, value = line.split("\t", 1)
+        return value, origin
+    return line, ""
+
+
+def setup_pre_commit_hook() -> None:
+    """Turn on .githooks when core.hooksPath is unset; never replace another value."""
+    if git_work_tree_root() is None:
+        print("Not a Git work tree; skipped turning on the pre-commit hook.")
+        return
+    current = hooks_path_origin()
+    if current is None:
+        git("config", "core.hooksPath", HOOKS_PATH, cwd=Path.cwd())
+        print(f"Set core.hooksPath to {HOOKS_PATH}.")
+        return
+    value, origin = current
+    if value == HOOKS_PATH:
+        return
+    where = f" ({origin})" if origin else ""
+    print(f"warning: core.hooksPath is already {value}{where}; leaving it unchanged. "
+          f"Triforce's hook path is {HOOKS_PATH}.", file=sys.stderr)
+
+
 def cmd_check(which: str) -> int:
-    root = repo_root()
-    commands = project_commands((root / "AGENTS.md").read_text(encoding="utf-8"))
+    if which == "setup":
+        setup_pre_commit_hook()
+        root = git_work_tree_root() or Path.cwd()
+    else:
+        root = repo_root()
+    agents = root / "AGENTS.md"
+    if not agents.is_file():
+        raise Fail("AGENTS.md not found.")
+    commands = project_commands(agents.read_text(encoding="utf-8"))
     failed, ran, skipped = [], 0, []
     for purpose in CHECK_SETS[which]:
         if purpose not in commands:
@@ -883,7 +936,8 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
         git("add", "-A", cwd=path)
         committed = git("diff", "--cached", "--quiet", cwd=path, check=False).returncode != 0
         if committed:
-            git("commit", "--quiet", "-m", f"{UPGRADE_SUBJECT} {source}@{sha}", cwd=path)
+            git("-c", "core.hooksPath=/dev/null", "commit", "--quiet", "-m",
+                f"{UPGRADE_SUBJECT} {source}@{sha}", cwd=path)
         changed = git("diff", "--name-only", f"{base}...HEAD", cwd=path).stdout.split()
         if not changed:
             print(f"Up to date with {source}@{sha}.")
@@ -910,7 +964,13 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
              "Changed:", *[f"- `{name}`" for name in changed], "",
              "`AGENTS.md` takes the template's text with this project's Tool Bindings and Project Commands "
              "tables and its Project Rules section kept. Files the template no longer ships are not deleted. "
-             "Running upgrade again while this is open adds the template's newer files here as another commit."]
+             "Running upgrade again while this is open adds the template's newer files here as another commit.",
+             "",
+             "This upgrade commit skipped the pre-commit hook so a project whose own checks fail can still "
+             "receive the upgrade. CI checks the change.",
+             "",
+             "After merging, run `scripts/triforce check setup` once so the pre-commit hook is turned on "
+             "in your clone."]
     if differs:
         lines += ["", "Differs from the template, not changed (compare by hand):",
                   *[f"- [`{name}`](https://github.com/{source}/blob/{sha}/{name})" for name in differs]]

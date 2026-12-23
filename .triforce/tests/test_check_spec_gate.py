@@ -14,6 +14,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "check-spec-gate.py"
 SPEC_FILES = ("requirements.md", "design.md", "tasks.md")
+_EMPTY_GLOBAL_CONFIG: str | None = None
+
+
+def empty_global_config() -> str:
+    """An empty Git config file so fixture commits ignore the Owner's global hooks."""
+    global _EMPTY_GLOBAL_CONFIG
+    if _EMPTY_GLOBAL_CONFIG is None:
+        handle, path = tempfile.mkstemp(prefix="triforce-gitconfig-")
+        os.close(handle)
+        _EMPTY_GLOBAL_CONFIG = path
+    return _EMPTY_GLOBAL_CONFIG
+
+
+def git_env(extra: dict | None = None) -> dict:
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": empty_global_config()}
+    if extra:
+        env.update(extra)
+    return env
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -30,6 +48,7 @@ def git(cwd: Path, *args: str) -> str:
         check=True,
         capture_output=True,
         text=True,
+        env=git_env(),
     )
     return result.stdout.strip()
 
@@ -292,7 +311,7 @@ class InitProject(unittest.TestCase):
         (workflow / "ci.yml").write_text("project ci\n")
 
     def run_init(self, *args: str) -> subprocess.CompletedProcess:
-        env = {**os.environ, "TRIFORCE_GH": "false"}
+        env = git_env({"TRIFORCE_GH": "false"})
         return subprocess.run(["bash", "scripts/init-project", *args], cwd=self.repo,
                               capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
 
@@ -323,6 +342,7 @@ class InitProject(unittest.TestCase):
         self.assertIn("Board not set up", result.stdout)
         config = json.loads((self.repo / "triforce.json").read_text())
         self.assertEqual(config["template"], self.template_repo())
+        self.assertEqual(git(self.repo, "config", "--local", "--get", "core.hooksPath"), ".githooks")
 
     def test_name_argument(self) -> None:
         self.assertEqual(self.run_init("Shiny App").returncode, 0)
