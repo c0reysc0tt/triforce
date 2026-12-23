@@ -92,14 +92,20 @@ if head == ["pr", "edit"]:
         save()
     labels = list(state.get("pr_labels", []))
     index = 0
+    added = False
     while index < len(args):
         if args[index] == "--add-label" and index + 1 < len(args):
             name = args[index + 1]
             if name not in labels:
                 labels.append(name)
+            added = True
             index += 2
             continue
         if args[index] == "--remove-label" and index + 1 < len(args):
+            if added and state.get("pr_edit_fail_after_add"):
+                state["pr_labels"] = labels
+                save()
+                fail(state.get("pr_edit_error", "could not remove the other review label"))
             name = args[index + 1]
             if state.get("pr_edit_remove_fail") and name == "review-approved":
                 fail(state.get("pr_edit_remove_error", "could not remove review-approved"))
@@ -108,6 +114,10 @@ if head == ["pr", "edit"]:
             index += 2
             continue
         index += 1
+    if added and state.get("pr_edit_fail_after_add"):
+        state["pr_labels"] = labels
+        save()
+        fail(state.get("pr_edit_error", "label edit failed after adding the label"))
     state["pr_labels"] = labels
     save()
     sys.exit(0)
