@@ -83,7 +83,7 @@ class TriforceTestCase(unittest.TestCase):
             "repo": "owner/app",
             "fields": [STATUS_FIELD],
             "issues": {"7": {"state": "OPEN", "title": "Widget", "body": "Spec: specs/widget/\nImplements R1"}},
-            "items": [],
+            "items": [item(7, "Ready")],
         }
         self.log = self.tmp / "gh.log"
 
@@ -93,8 +93,10 @@ class TriforceTestCase(unittest.TestCase):
         state_file.write_text(json.dumps(self.state))
         full_env = git_env({**GIT_IDENTITY, "TRIFORCE_GH": str(FAKE_GH), "FAKE_GH_STATE": str(state_file),
                             "FAKE_GH_LOG": str(self.log), "TRIFORCE_CI_APPEAR_SECONDS": "0", **(env or {})})
-        return subprocess.run([sys.executable, str(TRIFORCE), *args], cwd=cwd or self.repo,
-                              capture_output=True, text=True, input=stdin, env=full_env)
+        result = subprocess.run([sys.executable, str(TRIFORCE), *args], cwd=cwd or self.repo,
+                                capture_output=True, text=True, input=stdin, env=full_env)
+        self.state = json.loads(state_file.read_text())
+        return result
 
     def calls(self) -> list[dict]:
         if not self.log.exists():
@@ -212,6 +214,14 @@ class Next(TriforceTestCase):
         self.state["issues"]["8"]["state"] = "CLOSED"
         self.assertEqual(self.run_tri("next").stdout.strip(), "4")
 
+    def test_unreadable_blocker_fails(self) -> None:
+        self.state["items"] = [item(3, "Ready"), item(4, "Ready")]
+        self.state["issues"]["3"]["body"] = "Spec: specs/widget/\nBlocked by #99"
+        result = self.run_tri("next")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not read a blocking issue #99", result.stderr)
+        self.assertNotEqual(result.stdout.strip(), "4")
+
 
 class Start(TriforceTestCase):
     def worktree(self) -> Path:
@@ -247,8 +257,8 @@ class Start(TriforceTestCase):
 
     def test_reuses_worktree(self) -> None:
         self.assertOk(self.run_tri("start", "7"))
-        self.assertOk(self.run_tri("start", "7"))
-        self.assertEqual(len(self.edits()), 2)
+        self.assertOk(self.run_tri("start", "7", "--resume"))
+        self.assertEqual(len(self.edits()), 1)
 
     def test_merges_pushed_commits(self) -> None:
         self.assertOk(self.run_tri("start", "7"))
@@ -260,7 +270,7 @@ class Start(TriforceTestCase):
         git(other, "add", "-A")
         git(other, "commit", "-q", "-m", "owner change")
         git(other, "push", "-q")
-        self.assertOk(self.run_tri("start", "7"))
+        self.assertOk(self.run_tri("start", "7", "--resume"))
         self.assertTrue((path / "owner.txt").exists())
 
     def test_existing_remote_branch_is_tracked(self) -> None:
@@ -313,7 +323,7 @@ class Start(TriforceTestCase):
         edits_before = list(self.edits())
         self.state["issues"]["7"]["labels"] = [{"name": "Gate"}]
         self.state["items"] = [item(7, "In Progress")]
-        result = self.run_tri("start", "7")
+        result = self.run_tri("start", "7", "--resume")
         self.assertEqual(result.returncode, 1)
         self.assertIn("gate issue for the Owner, Planner or Reviewer", result.stderr)
         self.assertTrue(path.is_dir())
@@ -322,7 +332,7 @@ class Start(TriforceTestCase):
 
     def test_works_from_inside_a_worktree(self) -> None:
         self.assertOk(self.run_tri("start", "7"))
-        self.assertOk(self.run_tri("start", "7", cwd=self.worktree()))
+        self.assertOk(self.run_tri("start", "7", "--resume", cwd=self.worktree()))
 
     def test_merges_spec_fix_from_default_branch(self) -> None:
         self.assertOk(self.run_tri("start", "7"))
@@ -331,7 +341,7 @@ class Start(TriforceTestCase):
         (self.repo / "specs" / "widget" / "design.md").write_text("# design, fixed\n")
         commit_all(self.repo, "fix design")
         git(self.repo, "push", "-q")
-        result = self.run_tri("start", "7")
+        result = self.run_tri("start", "7", "--resume")
         self.assertOk(result)
         self.assertIn("Merged 1 new commit(s) from origin/main", result.stdout)
         self.assertEqual((self.worktree() / "specs" / "widget" / "design.md").read_text(), "# design, fixed\n")
@@ -339,7 +349,7 @@ class Start(TriforceTestCase):
 
     def test_up_to_date_branch_is_not_merged(self) -> None:
         self.assertOk(self.run_tri("start", "7"))
-        self.assertNotIn("Merged", self.run_tri("start", "7").stdout)
+        self.assertNotIn("Merged", self.run_tri("start", "7", "--resume").stdout)
 
     def test_no_merge_over_uncommitted_changes(self) -> None:
         self.assertOk(self.run_tri("start", "7"))
@@ -347,7 +357,7 @@ class Start(TriforceTestCase):
         (self.repo / "specs" / "widget" / "design.md").write_text("# design, fixed\n")
         commit_all(self.repo, "fix design")
         git(self.repo, "push", "-q")
-        result = self.run_tri("start", "7")
+        result = self.run_tri("start", "7", "--resume")
         self.assertOk(result)
         self.assertIn("Not merging 1 new commit(s)", result.stderr)
         self.assertEqual((self.worktree() / "AGENTS.md").read_text(), "work in progress\n")
@@ -361,7 +371,7 @@ class Start(TriforceTestCase):
         git(self.repo, "add", "-f", "notes.txt")
         git(self.repo, "commit", "-q", "-m", "track notes")
         git(self.repo, "push", "-q")
-        result = self.run_tri("start", "7")
+        result = self.run_tri("start", "7", "--resume")
         self.assertEqual(result.returncode, 1)
         self.assertIn("could not merge origin/main", result.stderr)
         self.assertEqual((self.worktree() / "notes.txt").read_text(), "mine\n")
@@ -373,17 +383,349 @@ class Start(TriforceTestCase):
         (self.repo / "AGENTS.md").write_text("main\n")
         commit_all(self.repo, "main edit")
         git(self.repo, "push", "-q")
-        result = self.run_tri("start", "7")
+        result = self.run_tri("start", "7", "--resume")
         self.assertEqual(result.returncode, 1)
         self.assertIn("could not merge origin/main", result.stderr)
         self.assertEqual((self.worktree() / "AGENTS.md").read_text(), "branch\n")
         self.assertEqual(git(self.worktree(), "status", "--porcelain"), "")
 
 
+class StartEligibility(TriforceTestCase):
+    def worktree(self, number: int = 7) -> Path:
+        slug = "widget"
+        return self.tmp / "app.worktrees" / "feat" / f"{number}-{slug}"
+
+    def fetch_head(self) -> Path:
+        return self.repo / ".git" / "FETCH_HEAD"
+
+    def prepare_merged_worktree(self) -> Path:
+        old = self.worktree(8)
+        if not old.exists():
+            self.state["issues"]["8"] = {"state": "OPEN", "title": "Gadget", "body": "Spec: specs/widget/"}
+            items = [entry for entry in self.state["items"] if entry["content"]["number"] != 8]
+            items.append(item(8, "Ready"))
+            self.state["items"] = items
+            self.assertOk(self.run_tri("start", "8"))
+            git(old, "push", "-q", "origin", "feat/8-widget")
+            self.state["merged_prs"] = [{"headRefName": "feat/8-widget",
+                                         "headRefOid": git(old, "rev-parse", "HEAD")}]
+        if self.fetch_head().exists():
+            self.fetch_head().unlink()
+        if self.log.exists():
+            self.log.write_text("")
+        return old
+
+    def assert_refused_without_change(self, result: subprocess.CompletedProcess, merged: Path) -> None:
+        self.assertEqual(result.returncode, 1, result.stderr + result.stdout)
+        self.assertFalse(self.fetch_head().exists())
+        self.assertFalse(self.worktree().exists())
+        self.assertEqual(git(self.repo, "branch", "--list", "feat/7-widget"), "")
+        self.assertTrue(merged.exists())
+        self.assertEqual(self.edits(), [])
+        self.assertFalse([c for c in self.calls() if c["args"][:2] == ["project", "item-add"]])
+
+    def start(self, *extra: str) -> subprocess.CompletedProcess:
+        return self.run_tri("start", "7", *extra)
+
+    def test_ready_unblocked_claims_with_or_without_resume(self) -> None:
+        for flag in ((), ("--resume",)):
+            with self.subTest(flag=flag):
+                self.state["items"] = [item(7, "Ready")]
+                if self.worktree().exists():
+                    git(self.repo, "worktree", "remove", str(self.worktree()))
+                    git(self.repo, "branch", "-D", "feat/7-widget")
+                result = self.start(*flag)
+                self.assertOk(result)
+                self.assertTrue(self.worktree().is_dir())
+                self.assertIn("OPT_In Progress", self.edits()[-1])
+
+    def test_ready_blocked_refuses_with_or_without_resume(self) -> None:
+        self.state["issues"]["2"] = {"state": "OPEN", "body": ""}
+        self.state["issues"]["7"]["body"] = "Spec: specs/widget/\nBlocked by #2"
+        for flag in ((), ("--resume",)):
+            with self.subTest(flag=flag):
+                merged = self.prepare_merged_worktree()
+                result = self.start(*flag)
+                self.assert_refused_without_change(result, merged)
+                self.assertIn("blocked by #2", result.stderr)
+
+    def test_in_progress_refuses_without_resume_and_continues_with_it(self) -> None:
+        self.state["items"] = [item(7, "In Progress")]
+        merged = self.prepare_merged_worktree()
+        refused = self.start()
+        self.assert_refused_without_change(refused, merged)
+        self.assertIn("already In Progress", refused.stderr)
+        self.assertIn("--resume", refused.stderr)
+        self.assertIn("Owner asks to resume", refused.stderr)
+        resumed = self.start("--resume")
+        self.assertOk(resumed)
+        self.assertTrue(self.worktree().is_dir())
+        self.assertEqual(self.edits(), [])
+        self.assertFalse(merged.exists())
+
+    def test_in_review_continues_with_or_without_resume(self) -> None:
+        for flag in ((), ("--resume",)):
+            with self.subTest(flag=flag):
+                self.state["items"] = [item(7, "in review")]
+                if self.worktree().exists():
+                    git(self.repo, "worktree", "remove", str(self.worktree()))
+                    git(self.repo, "branch", "-D", "feat/7-widget")
+                result = self.start(*flag)
+                self.assertOk(result)
+                self.assertIn("stays In Review", result.stdout)
+                self.assertEqual(self.edits(), [])
+
+    def test_done_other_missing_and_off_board_refuse_with_or_without_resume(self) -> None:
+        cases = [
+            ([item(7, "Done")], "Done"),
+            ([item(7, "Blocked")], "Blocked"),
+            ([{"id": "ITEM_7", "content": item(7, "Ready")["content"]}], "no board status"),
+            ([], "not on the board"),
+            ([item(7, "Ready", repo="owner/other")], "not on the board"),
+        ]
+        for items, named in cases:
+            for flag in ((), ("--resume",)):
+                with self.subTest(items=items, flag=flag):
+                    self.state["items"] = items
+                    merged = self.prepare_merged_worktree()
+                    # prepare_merged_worktree adds issue 8; restore the case under test for issue 7.
+                    kept = [entry for entry in self.state["items"] if entry["content"]["number"] != 7]
+                    self.state["items"] = kept + items
+                    result = self.start(*flag)
+                    self.assert_refused_without_change(result, merged)
+                    self.assertIn(named, result.stderr)
+                    self.assertIn("Ready first", result.stderr)
+
+    def test_closed_and_missing_spec_path_refuse_before_any_change(self) -> None:
+        merged = self.prepare_merged_worktree()
+        self.state["issues"]["7"]["state"] = "CLOSED"
+        closed = self.start()
+        self.assert_refused_without_change(closed, merged)
+        self.assertIn("not open", closed.stderr)
+        self.state["issues"]["7"]["state"] = "OPEN"
+        self.state["issues"]["7"]["body"] = "no spec here"
+        missing = self.start()
+        self.assert_refused_without_change(missing, merged)
+        self.assertIn("names no spec folder", missing.stderr)
+
+    def test_no_board_or_unreadable_board_refuses_before_any_change(self) -> None:
+        merged = self.prepare_merged_worktree()
+        (self.repo / "triforce.json").write_text('{"board": null}')
+        missing = self.start()
+        self.assert_refused_without_change(missing, merged)
+        self.assertIn("setup-board", missing.stderr)
+        (self.repo / "triforce.json").write_text(json.dumps({"board": {"owner": "owner", "number": 3}}))
+        self.state["item_list_error"] = "board read failed"
+        unreadable = self.start()
+        self.assert_refused_without_change(unreadable, merged)
+        self.assertIn("board read failed", unreadable.stderr)
+
+    def test_unreadable_blocker_when_claiming_refuses_before_any_change(self) -> None:
+        self.state["issues"]["7"]["body"] = "Spec: specs/widget/\nBlocked by #99"
+        merged = self.prepare_merged_worktree()
+        result = self.start()
+        self.assert_refused_without_change(result, merged)
+        self.assertIn("could not read a blocking issue #99", result.stderr)
+
+    def test_start_and_next_share_open_blockers(self) -> None:
+        self.state["issues"]["2"] = {"state": "OPEN", "body": ""}
+        self.state["issues"]["3"] = {"state": "CLOSED", "body": ""}
+        self.state["issues"]["7"]["body"] = "Spec: specs/widget/\nBlocked by #2 and #3"
+        self.state["items"] = [item(7, "Ready")]
+        nxt = self.run_tri("next")
+        started = self.start()
+        self.assertEqual(nxt.returncode, 1)
+        self.assertIn("#7 is Ready but blocked by #2", nxt.stderr)
+        self.assertNotIn("#3", nxt.stderr)
+        self.assertEqual(started.returncode, 1)
+        self.assertIn("blocked by #2", started.stderr)
+        self.assertNotIn("#3", started.stderr)
+        source = TRIFORCE.read_text(encoding="utf-8")
+        self.assertIn("waiting, unreadable = read_blockers(issue.get(\"body\") or \"\")", source)
+        self.assertIn("waiting, unreadable = read_blockers(body)", source)
+        self.assertIn("def read_blockers(body: str)", source)
+
+    def test_blockers_warn_on_resume_and_review_but_do_not_stop(self) -> None:
+        self.state["issues"]["2"] = {"state": "OPEN", "body": ""}
+        self.state["issues"]["7"]["body"] = "Spec: specs/widget/\nBlocked by #2"
+        self.state["items"] = [item(7, "In Progress")]
+        resumed = self.start("--resume")
+        self.assertOk(resumed)
+        self.assertIn("blocked by #2", resumed.stderr)
+        self.assertEqual(self.edits(), [])
+        git(self.repo, "worktree", "remove", str(self.worktree()))
+        git(self.repo, "branch", "-D", "feat/7-widget")
+        self.state["items"] = [item(7, "In Review")]
+        reviewed = self.start()
+        self.assertOk(reviewed)
+        self.assertIn("blocked by #2", reviewed.stderr)
+        self.assertIn("stays In Review", reviewed.stdout)
+
+    def test_unreadable_blocker_warns_when_resuming_or_revising(self) -> None:
+        self.state["issues"]["7"]["body"] = "Spec: specs/widget/\nBlocked by #99"
+        self.state["items"] = [item(7, "In Progress")]
+        resumed = self.start("--resume")
+        self.assertOk(resumed)
+        self.assertIn("could not read a blocking issue", resumed.stderr)
+        git(self.repo, "worktree", "remove", str(self.worktree()))
+        git(self.repo, "branch", "-D", "feat/7-widget")
+        self.state["items"] = [item(7, "In Review")]
+        reviewed = self.start()
+        self.assertOk(reviewed)
+        self.assertIn("could not read a blocking issue", reviewed.stderr)
+
+    def test_open_and_unreadable_blockers_are_named_together(self) -> None:
+        self.state["issues"]["2"] = {"state": "OPEN", "body": ""}
+        orders = (
+            "Spec: specs/widget/\nBlocked by #2 and #99",
+            "Spec: specs/widget/\nBlocked by #99 and #2",
+        )
+        for body in orders:
+            with self.subTest(body=body, path="claim"):
+                if self.worktree().exists():
+                    git(self.repo, "worktree", "remove", str(self.worktree()))
+                    git(self.repo, "branch", "-D", "feat/7-widget")
+                self.state["issues"]["7"]["body"] = body
+                self.state["items"] = [item(7, "Ready")]
+                merged = self.prepare_merged_worktree()
+                result = self.start()
+                self.assert_refused_without_change(result, merged)
+                self.assertIn("blocked by #2", result.stderr)
+                self.assertIn("could not read a blocking issue #99", result.stderr)
+            for status, extra, path in (
+                ("In Progress", ("--resume",), "resume"),
+                ("In Review", (), "revise"),
+            ):
+                with self.subTest(body=body, path=path):
+                    if self.worktree().exists():
+                        git(self.repo, "worktree", "remove", str(self.worktree()))
+                        git(self.repo, "branch", "-D", "feat/7-widget")
+                    self.state["issues"]["7"]["body"] = body
+                    self.state["items"] = [item(7, status)]
+                    result = self.start(*extra)
+                    self.assertOk(result)
+                    self.assertIn("blocked by #2", result.stderr)
+                    self.assertIn("could not read a blocking issue #99", result.stderr)
+                    if status == "In Review":
+                        self.assertIn("stays In Review", result.stdout)
+
+    def test_status_change_before_claim_leaves_worktree_and_status(self) -> None:
+        self.state["items"] = [item(7, "Ready")]
+        self.state["flip_after_item_list"] = {"issue": 7, "status": "In Progress"}
+        result = self.start()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("status changed", result.stderr)
+        self.assertIn("In Progress", result.stderr)
+        self.assertTrue(self.worktree().is_dir())
+        self.assertEqual(self.edits(), [])
+        self.assertEqual(self.state["items"][0]["status"], "In Progress")
+
+    def test_claim_writes_the_card_from_the_last_board_read(self) -> None:
+        result = self.start()
+        self.assertOk(result)
+        calls = [c["args"][:2] for c in self.calls()]
+        self.assertEqual(calls[-2:], [["project", "item-list"], ["project", "item-edit"]])
+        self.assertFalse([c for c in self.calls() if c["args"][:2] == ["project", "item-add"]])
+        [edit] = self.edits()
+        self.assertEqual(edit[edit.index("--id") + 1], "ITEM_7")
+
+    def test_status_change_during_claim_preparation_leaves_worktree_and_status(self) -> None:
+        self.state["mutate_on_project_view"] = {"issue": 7, "status": "In Review"}
+        result = self.start()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("status changed", result.stderr)
+        self.assertIn("In Review", result.stderr)
+        self.assertTrue(self.worktree().is_dir())
+        self.assertEqual(self.edits(), [])
+        self.assertFalse([c for c in self.calls() if c["args"][:2] == ["project", "item-add"]])
+        self.assertEqual(self.state["items"][0]["status"], "In Review")
+        calls = [c["args"][:2] for c in self.calls()]
+        self.assertEqual(calls[-1], ["project", "item-list"])
+
+    def test_card_removal_during_claim_preparation_does_not_add_it_back(self) -> None:
+        self.state["mutate_on_project_view"] = {"issue": 7, "remove": True}
+        result = self.start()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("status changed", result.stderr)
+        self.assertIn("not on the board", result.stderr)
+        self.assertTrue(self.worktree().is_dir())
+        self.assertEqual(self.edits(), [])
+        self.assertFalse([c for c in self.calls() if c["args"][:2] == ["project", "item-add"]])
+        self.assertFalse([entry for entry in self.state["items"]
+                          if entry["content"]["number"] == 7])
+        calls = [c["args"][:2] for c in self.calls()]
+        self.assertEqual(calls[-1], ["project", "item-list"])
+
+    def test_owner_in_progress_without_branch_needs_resume(self) -> None:
+        self.state["items"] = [item(7, "In Progress")]
+        refused = self.start()
+        self.assertEqual(refused.returncode, 1)
+        self.assertFalse(self.worktree().exists())
+        resumed = self.start("--resume")
+        self.assertOk(resumed)
+        self.assertTrue(self.worktree().is_dir())
+        self.assertEqual(self.edits(), [])
+
+    def test_existing_worktree_does_not_allow_start_without_resume(self) -> None:
+        self.assertOk(self.start())
+        refused = self.start()
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("already In Progress", refused.stderr)
+        self.assertTrue(self.worktree().is_dir())
+
+    def test_missing_spec_on_default_branch_leaves_issue_ready(self) -> None:
+        self.state["issues"]["7"]["body"] = "Spec: specs/gizmo/"
+        first = self.start()
+        self.assertEqual(first.returncode, 1)
+        self.assertIn("specs/gizmo/ is incomplete", first.stderr)
+        self.assertEqual(self.edits(), [])
+        self.assertEqual(self.state["items"][0]["status"], "Ready")
+        gizmo = self.tmp / "app.worktrees" / "feat" / "7-gizmo"
+        self.assertTrue(gizmo.exists())
+        second = self.start()
+        self.assertEqual(second.returncode, 1)
+        self.assertIn("specs/gizmo/ is incomplete", second.stderr)
+        self.assertEqual(self.state["items"][0]["status"], "Ready")
+
+    def test_reopened_done_issue_is_refused(self) -> None:
+        self.state["items"] = [item(7, "Done")]
+        result = self.start()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Done", result.stderr)
+        self.assertIn("Ready first", result.stderr)
+
+    def test_resume_with_another_command_is_a_usage_error(self) -> None:
+        result = self.run_tri("next", "--resume")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unrecognized arguments: --resume", result.stderr)
+
+    def test_start_rules_are_documented(self) -> None:
+        usage = TRIFORCE.read_text(encoding="utf-8")
+        agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        docs = (ROOT / "docs" / "triforce.md").read_text(encoding="utf-8")
+        worker = (ROOT / ".agents" / "roles" / "worker.md").read_text(encoding="utf-8")
+        for text in (usage, agents, docs, worker):
+            self.assertIn("--resume", text)
+        self.assertIn("start <n> --resume", agents)
+        self.assertIn("start <n> --resume", docs)
+        self.assertIn("only if this session claimed the issue or the Owner asked to resume it", worker)
+        self.assertIn("never add it just because `start` refused", worker)
+        self.assertIn("report its message and stop", worker)
+        for text in (usage, agents, docs, worker):
+            self.assertIn("eligibility refusal", text)
+            self.assertIn("checked before any work", text)
+            self.assertIn("changes nothing", text)
+            self.assertIn("late refusal because the status changed", text)
+            self.assertIn("prepared worktree and the board as they are", text)
+            self.assertIn("Open blockers stop only a claim", text)
+            self.assertIn("resume and revision continue with a warning", text)
+
+
 class Cleanup(TriforceTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.state["issues"]["8"] = {"state": "OPEN", "title": "Gadget", "body": "Spec: specs/widget/"}
+        self.state["items"] = [item(7, "Ready"), item(8, "Ready")]
         self.assertOk(self.run_tri("start", "7"))
         self.old = self.tmp / "app.worktrees" / "feat" / "7-widget"
         git(self.old, "push", "-q", "origin", "feat/7-widget")
