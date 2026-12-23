@@ -363,6 +363,62 @@ class Roles(unittest.TestCase):
         self.assertIn("declines and offers to switch roles", text)
         self.assertNotRegex(text, re.compile(r"find your tool in this table", re.I))
 
+    def test_reviewer_role_keeps_severities(self) -> None:
+        text = (ROLE_DIR / "reviewer.md").read_text(encoding="utf-8")
+        self.assertIn("**must-fix** blocks approval", text)
+        self.assertIn("**should-fix** is the Owner's call", text)
+        self.assertIn("**nice-to-fix** never blocks", text)
+        self.assertIn("approve when there are no must-fix findings and CI has finished green", text)
+        self.assertIn("With only should-fix or nice-to-fix findings, approve and list the should-fix findings", text)
+
+    def test_reviewer_role_describes_format_and_rereview(self) -> None:
+        text = (ROLE_DIR / "reviewer.md").read_text(encoding="utf-8")
+        self.assertIn("1 must-fix · 2 should-fix · 0 nice-to-fix", text)
+        self.assertIn("severity, file, lines, finding, required fix", text)
+        self.assertIn("verification evidence: the commands run and their results", text)
+        self.assertIn("Mark a finding `pattern`", text)
+        self.assertIn("Each inline comment starts with the finding's severity", text)
+        self.assertIn("scripts/triforce ci <n>", text)
+        self.assertIn("Read the full diff against the default branch, not just the new commits", text)
+        self.assertIn("Confirm each claimed fix in the code at the new head", text)
+        self.assertIn("approve without adding new scope", text)
+        self.assertIn("If the Worker disputes a finding", text)
+        self.assertIn("temporary worktree outside the repository", text)
+        self.assertIn("skip local checks and say so under verification evidence", text)
+        self.assertIn("cheaper subagent where the tool supports one", text)
+        self.assertIn("same format and severities", text)
+        self.assert_upgrade_branches(text)
+        self.assertLess(text.index("a rollup line"), text.index("a findings table"))
+        self.assertLess(text.index("a findings table"), text.index("verification evidence"))
+        self.assertLess(text.index("verification evidence"), text.index("a short summary"))
+
+    def test_agents_and_docs_match_reviewer_role(self) -> None:
+        agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        docs = (ROOT / "docs" / "triforce.md").read_text(encoding="utf-8")
+        for text in (agents, docs):
+            self.assertIn("must-fix", text)
+            self.assertIn("rollup", text)
+            self.assertIn("findings table", text)
+            self.assertIn("verification evidence", text)
+            self.assertIn("scripts/triforce ci", text)
+            self.assertIn("confirm", text.lower())
+        self.assertIn("short summary", agents)
+        self.assertIn("short summary", docs)
+        self.assertIn("should-fix", docs)
+        self.assertIn("`pattern`", docs)
+        self.assertIn("without adding new scope", docs)
+        self.assert_upgrade_branches(agents)
+        self.assert_upgrade_branches(docs)
+
+    def names_branch(self, text: str, branch: str) -> bool:
+        return re.search(rf"(?<![A-Za-z0-9_/-]){re.escape(branch)}(?![A-Za-z0-9_/-])", text) is not None
+
+    def assert_upgrade_branches(self, text: str) -> None:
+        branch = self.load_triforce().UPGRADE_BRANCH
+        self.assertTrue(self.names_branch(text, branch), branch)
+        self.assertIn(f"{branch}-<sha>", text)
+        self.assertFalse(self.names_branch(f"from a `{branch}-<sha>` branch", branch), branch)
+
 
 if __name__ == "__main__":
     unittest.main()

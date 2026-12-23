@@ -3,7 +3,7 @@
 > If `.triforce/TEMPLATE.md` exists, read it first: it says how these rules apply to the repository you are in.
 
 ## Core Lifecycle
-1. **No Unspecced Code:** You may edit `specs/` and `docs/` on any branch. Any other file in the repository (code, tests, config, scripts, and this file) may change only on a `feat/<issue-number>-<slug>` branch whose `specs/<slug>/` contains non-blank `requirements.md`, `design.md`, and `tasks.md`. Files outside the repository are not covered. The one exception is a template upgrade: the Owner runs `scripts/triforce upgrade`, which changes the template's shared files on a `triforce/upgrade-<sha>` branch and opens a pull request.
+1. **No Unspecced Code:** You may edit `specs/` and `docs/` on any branch. Any other file in the repository (code, tests, config, scripts, and this file) may change only on a `feat/<issue-number>-<slug>` branch whose `specs/<slug>/` contains non-blank `requirements.md`, `design.md`, and `tasks.md`. Files outside the repository are not covered. The one exception is a template upgrade: the Owner runs `scripts/triforce upgrade`, which changes the template's shared files on a `triforce/upgrade` branch, or on a `triforce/upgrade-<sha>` branch of an open upgrade pull request, and opens a pull request.
 2. **GitHub Issues as Source of Truth:** Every approved feature or task must be tracked via a GitHub Issue using the `gh` CLI (`gh issue create`, `gh issue view`, `gh issue edit`). The `<issue-number>` in the branch name is that issue; `<slug>` is the spec folder name (lowercase letters, digits, hyphens).
 3. **Git Worktree Hygiene:** Implementation work happens in isolated feature branches/worktrees (`feat/<issue-number>-<slug>`), never directly on `main`.
 4. **Adversarial Sign-Off:** No PR or branch may be merged until the Reviewer has reviewed it against `requirements.md` and `design.md` (a template upgrade, which has no spec, against the project's own edits to the files it changes).
@@ -46,7 +46,7 @@ Each role can run on any AI tool. Tool Bindings lists the suggested tool for eac
 - **Owner (human):** approves specs, may write any spec, code or test at any stage, and decides what merges.
 - **Planner:** writes specs with the Owner and tracks approved work in GitHub issues. Edits only `specs/` and `docs/`.
 - **Worker:** implements one issue at a time on its feature branch and opens the pull request.
-- **Reviewer:** reviews pull requests against the issue and its spec. Does not change code, merge, or close issues.
+- **Reviewer:** reviews pull requests against the issue and its spec. Does not change code, merge, or close issues. Only must-fix findings block approval. The review body is a rollup line, a findings table, verification evidence, then a short summary, as in `.agents/roles/reviewer.md`.
 - **Advisor:** makes no edits and takes no workflow steps. Answers questions and gives advice.
 
 ## Tool Bindings
@@ -71,8 +71,8 @@ Every handoff is an issue number, a PR number, a board status, a label or a comm
 | Pick | Worker | `scripts/triforce next` (the first Ready, unblocked issue in board order: the Owner sets priority by dragging cards), then `scripts/triforce start <n>`, which claims the issue and creates its worktree at `../<repo>.worktrees/feat/<n>-<slug>` |
 | Build | Worker | Implement in that worktree; `scripts/triforce check fast` before each commit |
 | Open | Worker | Push, open a PR that closes the issue and checks off its criteria, `scripts/triforce status <n> "In Review"`, then `scripts/triforce ci <pr>` |
-| Review | Reviewer | `scripts/triforce review <pr> --verdict approve\|changes --sha <head> --body-file …` |
-| Revise | Worker, on request | `scripts/triforce start <n>` for the worktree (the issue stays In Review; spec fixes on the default branch are merged in), read the PR's review comments, fix or reply, push, wait for CI |
+| Review | Reviewer | Wait for CI with `scripts/triforce ci <pr>` if it is still running. Write the review body as a rollup, findings table, verification evidence and short summary. Post with `scripts/triforce review <pr> --verdict approve\|changes --sha <head> --body-file …`. On re-review, read the full diff against the default branch and confirm each claimed fix in the code. |
+| Revise | Worker, on request | `scripts/triforce start <n>` for the worktree (the issue stays In Review; spec fixes on the default branch are merged in), read the PR's review comments, fix or reply, push, wait for CI. The Reviewer then confirms each claimed fix in the code at the new head. |
 | Merge | Owner | Merges when the PR has `review-approved` and green CI; the board moves the issue to Done, and the next `start` removes the merged worktree unless it holds local changes, commits or ignored files (`scripts/triforce clean`, run by the Owner, handles those) |
 | Upgrade | Owner | `scripts/triforce upgrade` opens a PR with the template's latest shared files, or adds a commit to the one already open; reviewed and merged like any other |
 
