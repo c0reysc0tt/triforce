@@ -607,6 +607,52 @@ def cmd_ci(pr: str) -> int:
         return 0 if result.returncode == 0 else 1
 
 
+def read_pr_head(pr: str) -> str:
+    try:
+        data = gh_json("pr", "view", pr, "--json", "headRefOid")
+        head = data["headRefOid"]
+    except (Fail, KeyError, TypeError):
+        raise Fail(f"PR #{pr}: could not read the head.")
+    if not isinstance(head, str) or not head:
+        raise Fail(f"PR #{pr}: could not read the head.")
+    return head
+
+
+def drop_review_labels(pr: str) -> None:
+    result = gh("pr", "edit", pr, "--remove-label", "review-approved",
+                "--remove-label", "review-changes", check=False)
+    if result.returncode != 0:
+        raise Fail(f"PR #{pr}: review-approved may be on an unreviewed head and must be removed by hand.")
+
+
+def refuse_unapproved_head(pr: str, reviewed: str, live: str | None) -> None:
+    try:
+        drop_review_labels(pr)
+    except Fail as error:
+        if live is None:
+            raise Fail(f"PR #{pr}: could not read the head. {error}") from error
+        raise Fail(
+            f"PR #{pr} head is {live}, but the review covers {reviewed}. "
+            f"Review the new commits and post again. {error}"
+        ) from error
+    if live is None:
+        raise Fail(f"PR #{pr}: could not read the head.")
+    raise Fail(
+        f"PR #{pr} head is {live}, but the review covers {reviewed}. "
+        "Review the new commits and post again."
+    )
+
+
+def confirm_approved_head(pr: str, reviewed: str) -> None:
+    try:
+        live = read_pr_head(pr)
+    except Fail:
+        refuse_unapproved_head(pr, reviewed, None)
+        return
+    if live != reviewed:
+        refuse_unapproved_head(pr, reviewed, live)
+
+
 def cmd_review(pr: str, verdict: str, sha: str, body_file: str, comments_file: str | None) -> int:
     word, label = VERDICTS[verdict]
     head = gh_json("pr", "view", pr, "--json", "headRefOid")["headRefOid"]
@@ -631,7 +677,11 @@ def cmd_review(pr: str, verdict: str, sha: str, body_file: str, comments_file: s
        stdin=json.dumps(payload))
     ensure_labels()
     other = next(name for name in LABELS if name != label)
+    if verdict == "approve":
+        confirm_approved_head(pr, head)
     gh("pr", "edit", pr, "--add-label", label, "--remove-label", other)
+    if verdict == "approve":
+        confirm_approved_head(pr, head)
     print(f"PR #{pr}: posted review, Verdict: {word}, label {label}.")
     return 0
 

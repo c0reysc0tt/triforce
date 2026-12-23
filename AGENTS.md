@@ -82,7 +82,7 @@ Every handoff is an issue number, a PR number, a board status, a label or a comm
 Collaboration rules:
 - **The board status is the claim.** Agents take only Ready issues. An issue In Progress belongs to whoever moved it there, including the Owner. Once its PR is open, an issue stays In Review through revisions until the merge; the review labels say whether it awaits changes or approval.
 - **One writer per worktree at a time.** Before resuming a branch, run `scripts/triforce start <n>` again: it fetches and merges commits others pushed to the branch and new commits from the default branch, never over uncommitted changes or ignored files.
-- **New commits need a new review.** `review-approved` covers only the head the Reviewer named; CI removes the label when new commits arrive.
+- **New commits need a new review.** `review-approved` covers only the head the Reviewer named. `triforce review --verdict approve` re-reads the head before and after labelling and leaves no review label if the head moved. `.github/workflows/review-label.yml` removes `review-approved` when the live head has no latest APPROVE verdict record.
 - **Criteria change in the spec first.** Changing what an issue must do means changing `requirements.md` (and the issue) in the same change.
 
 ## Project Commands
