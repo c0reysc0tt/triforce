@@ -917,6 +917,28 @@ class Upgrade(TriforceTestCase):
         self.assertEqual((path / "docs" / "notes.txt").read_text(), "owner notes\n")
         self.assertNotIn("docs/notes.txt", git(self.repo, "ls-tree", "-r", "--name-only", f"origin/{UPGRADE}"))
 
+    def assert_linked_file_survives(self, name: str, target: Path) -> None:
+        original = (self.repo / name).read_text()
+        target.write_text(original)
+        (self.repo / name).unlink()
+        os.symlink(target, self.repo / name)
+        commit_all(self.repo, f"link {name}")
+        git(self.repo, "push", "-q")
+        result = self.run_tri("upgrade")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"{name} is a symlink", result.stderr)
+        self.assertEqual(target.read_text(), original)
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_upgrade_stops_when_agents_md_links_outside(self) -> None:
+        self.assert_linked_file_survives("AGENTS.md", self.tmp / "outside-agents.md")
+
+    def test_upgrade_stops_when_config_links_outside(self) -> None:
+        self.assert_linked_file_survives("triforce.json", self.tmp / "outside-config.json")
+
+    def test_upgrade_stops_when_agents_md_links_inside(self) -> None:
+        self.assert_linked_file_survives("AGENTS.md", self.repo / "CLAUDE.md")
+
     def test_upgrade_stops_when_scripts_is_a_symlink(self) -> None:
         (self.template / "scripts" / "triforce").write_text("template script\n")
         commit_all(self.template, "template script")

@@ -1140,6 +1140,12 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
         targets = files + ["AGENTS.md", CONFIG] + missing
         for name in files + ["AGENTS.md", CONFIG] + list(UPGRADE_CREATE_ONLY):
             assert_safe_destination(path, name)
+        # AGENTS.md and the config are rewritten in place, so a link there would be
+        # written through, changing a file elsewhere. Refuse instead.
+        for name in ("AGENTS.md", CONFIG):
+            if assert_safe_destination(path, name).is_symlink():
+                raise Fail(f"{name} is a symlink, so upgrade would change the file it points to. "
+                           f"Replace the link with a regular file, then run upgrade again.")
         # -uall lists files inside an ignored folder, so a sibling can be kept
         # while a write onto an ignored path still stops.
         held = held_paths(path)
