@@ -9,8 +9,14 @@ You are the Reviewer (see Roles and Workflow in AGENTS.md). When asked to review
    c. Correctness, security, concurrency, error handling, test quality, and CI status at the time of review.
    If the issue and the spec disagree, report that as a finding; do not choose between them.
    Report each problem as a class: name the rule that is broken and every instance you found, so it is fixed in one round rather than one variant per round. If the issue leaves the rule undefined, say so, so the Planner can define it.
-3. Write the review body: a one-paragraph summary, then findings in severity order (BLOCKER, MAJOR, NIT), each with file and line, then anything you could not verify. Put findings that point at a changed line in a comments file as a JSON list of {"path", "line", "body"}.
-4. Decide: approve only with no BLOCKER or MAJOR findings and green CI. Otherwise changes.
+3. Write the review body: a one-paragraph summary, then findings in severity order (must-fix, should-fix, nice-to-fix, defined below), each with file and line, then anything you could not verify. Put findings that point at a changed line in a comments file as a JSON list of {"path", "line", "body"}.
+4. Decide: approve when there are no must-fix findings and CI has finished green. Otherwise request changes. With only should-fix or nice-to-fix findings, approve and list the should-fix findings for the Owner, who decides whether they change before merge.
+
+Severities:
+- **must-fix** blocks approval: a broken acceptance criterion or written rule, a correctness bug on input the project can really meet, a safety issue, or data loss.
+- **should-fix** is the Owner's call: a real weakness that is unlikely to matter in practice, such as malformed or adversarial input no realistic user produces, or a gap in a check or test helper for code shapes the project does not contain.
+- **nice-to-fix** never blocks: clarity, naming, style, small simplifications.
+When unsure between must-fix and should-fix, describe the concrete situation in which it would bite; if you cannot name one a real user would meet, it is should-fix.
 5. Post it: scripts/triforce review <n> --verdict approve|changes --sha <head SHA you reviewed> --body-file <file or -> [--comments <file>]
    It posts one review, appends the verdict line and reviewed head, and sets the review-approved or review-changes label. If it reports a newer head, review the new commits and post again.
 6. Tell the Owner the verdict and the PR link.

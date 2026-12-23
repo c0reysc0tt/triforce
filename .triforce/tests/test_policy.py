@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SHIPPED_SCRIPTS = (ROOT / "scripts" / "triforce", ROOT / "scripts" / "check-spec-gate.py")
 ROLE_DIR = ROOT / ".agents" / "roles"
 TOOL_NAMES = ("claude", "opencode", "codex", "cursor")
-RETIRED_TERMS: tuple[str, ...] = ()
+RETIRED_TERMS: tuple[str, ...] = ("BLOCKER", "MAJOR", "NIT")
 LIST_COMMANDS = {"list", "item-list"}
 # Calls whose command or required flag cannot be read. Each entry is (file, function, reason).
 UNREADABLE_ALLOWLIST = {
