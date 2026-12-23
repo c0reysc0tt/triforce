@@ -2552,6 +2552,27 @@ class UpgradeReviewedPR(Upgrade):
         body = edit[edit.index("--body") + 1]
         self.assertIn("Kept edits made on this branch", body)
 
+    def test_open_pr_ref_back_to_base_pushes_and_keeps_worktree(self) -> None:
+        self.assertOk(self.run_tri("upgrade"))
+        self.merge_upgrade_into_main()
+        git(self.template, "tag", "v1")
+        (self.template / "scripts" / "triforce").write_text("newer script\n")
+        self.template_commit("newer template")
+        self.assertOk(self.run_tri("upgrade"))
+        self.mark_open()
+        path = self.upgrade_path()
+        before = git(self.repo, "rev-parse", f"origin/{UPGRADE}")
+        self.log.unlink()
+        result = self.run_tri("upgrade", "--ref", "v1")
+        self.assertOk(result)
+        after = git(self.repo, "rev-parse", f"origin/{UPGRADE}")
+        self.assertNotEqual(after, before)
+        [edit] = self.pr_edits()
+        self.assertIn("--title", edit)
+        self.assertIn("--body", edit)
+        self.assertTrue(path.exists())
+        self.assertEqual(git(self.repo, "rev-parse", "--verify", UPGRADE), after)
+
     def test_docs_no_longer_say_any_foreign_commit_stops_upgrade(self) -> None:
         docs = (ROOT / "docs" / "triforce.md").read_text()
         self.assertNotIn("commits `upgrade` did not make, or ignored files", docs)

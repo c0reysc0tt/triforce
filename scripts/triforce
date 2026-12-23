@@ -1753,7 +1753,7 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
                 gh("pr", "edit", str(existing["number"]), "--body", body)
             print(f"{existing['url']} already has {source}@{sha}; nothing to add.")
             return 0
-        if not changed:
+        if not changed and not existing:
             print(f"Up to date with {source}@{sha}.")
             leftovers = ignored_files(path)
             if leftovers:
