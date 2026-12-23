@@ -48,7 +48,7 @@ CI runs these in `.github/workflows/template-checks.yml` with Python 3.9, the lo
 
 | Path | Ships to projects | Purpose |
 | --- | --- | --- |
-| `AGENTS.md`, `.agents/`, `.claude/`, `.codex/`, `.opencode/`, `opencode.jsonc` | yes | Rules, roles, tool bindings, role profiles, skills and spec gate hooks |
+| `AGENTS.md`, `.agents/`, `.claude/`, `.codex/`, `.opencode/`, `opencode.jsonc` | yes | Rules, roles, role files, tool bindings, role wrappers, skills and spec gate hooks |
 | `scripts/` | yes | Spec gate, `triforce` (workflow commands), `init-project` |
 | `.github/workflows/ci.yml`, `.github/workflows/review-label.yml` | yes | CI (Project Commands) and the stale-approval label cleaner |
 | `.github/workflows/template-checks.yml` | no (deleted by `init-project`) | Template checks: compile, shellcheck, pyflakes, and the tests in `.triforce/tests/` |

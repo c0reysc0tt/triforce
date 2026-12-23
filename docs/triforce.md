@@ -1,17 +1,32 @@
 # The Triforce workflow
 
-Triforce is a spec-driven, Agile-style workflow for one developer and three AI agents. Each agent has a fixed role and runs on its own tool and subscription; GitHub issues, pull requests, comments and CI carry every handoff, and you decide what merges.
+Triforce is a spec-driven, Agile-style workflow for one developer and three AI agents. Each session chooses a role; GitHub issues, pull requests, comments and CI carry every handoff, and you decide what merges. Claude Code, OpenCode and Codex are the default suggested tools.
 
 ## Roles
 
-| Role | Does | Default tool |
+| Role | Does | Default suggested tool |
 | --- | --- | --- |
 | Owner (you) | Approves specs, can do any step yourself, merges | — |
 | Planner | Writes specs with you; turns approved work into GitHub issues | Claude Code |
 | Worker | Implements one issue on its feature branch; opens the pull request | OpenCode |
 | Reviewer | Reviews pull requests against the issue and spec | Codex |
+| Advisor | Answers questions and gives advice; makes no edits and takes no workflow steps | — |
 
-The Tool Bindings table in [AGENTS.md](../AGENTS.md) is the source of truth for which tool holds which role, where its role profile lives, and how the spec gate is wired into it.
+Role instructions live in `.agents/roles/planner.md`, `.agents/roles/worker.md` and `.agents/roles/reviewer.md`. Those files name no tool, so any tool can follow them. The existing profiles (`.claude/agents/tpo.md`, `.opencode/agents/worker.md`, `.codex/agents/reviewer.toml`) are thin wrappers: they keep each tool's header or settings and point at the matching role file.
+
+The Tool Bindings table in [AGENTS.md](../AGENTS.md) lists the suggested tool for each role, the role file, the wrapper, and how the spec gate is wired. It does not assign a session its role.
+
+## Choosing a role
+
+At the start of a session, the agent chooses a role before doing anything else:
+
+- If the first message or its context makes the role clear ("next issue", "work on #12", "review PR 12", "help me write a spec"), it takes that role and confirms in one line ("Taking the Worker role.").
+- Otherwise it shows the role menu in `AGENTS.md` and waits. Suggestions in the menu come from Tool Bindings.
+- A subagent takes the role its parent gives it and never shows the menu.
+- A non-interactive run first applies the clear-role rule. If the role is still not clear, it takes Advisor and says so. A headless "next issue" takes Worker; a headless "review PR 12" takes Reviewer; a headless "hi" takes Advisor.
+- The role holds for the session until you switch it ("switch to Reviewer").
+
+Claude Code and Codex add a session-start reminder to choose a role, as a backup for models that skip the instruction.
 
 ## Setup
 
@@ -25,12 +40,12 @@ Keep tokens and API keys out of the repository, issues and pull requests.
 
 `scripts/init-project` sets up the board: one GitHub Project named Triforce on your account, shared by all your projects, with the statuses Ready, In Progress, In Review and Done. It links the repository, creates the `review-approved` and `review-changes` labels, and records the board in `triforce.json`. Run `python3 scripts/triforce setup-board` to do this again later. GitHub moves an issue to Done when it closes through the board's "Item closed" workflow, which a board created by a script starts with switched off: turn it on once in the board's Workflows settings (`setup-board` prints the link when it is off).
 
-Open each tool however you like (terminal tabs, a multiplexer, an editor extension) in the project or one of its worktrees. Each tool reads `AGENTS.md`, finds its row in Tool Bindings and takes that role.
+Open each tool however you like (terminal tabs, a multiplexer, an editor extension) in the project or one of its worktrees. Each tool reads `AGENTS.md` and chooses a role as described in Choosing a role.
 
 ## Using a different tool for a role
 
-1. Change the role's row in Tool Bindings in `AGENTS.md`.
-2. Give the tool the role's profile in its own format; the existing profile is the reference.
+1. Change the role's suggested tool in Tool Bindings in `AGENTS.md`. The role file does not change.
+2. Give the new tool a thin wrapper in its own format that points at the role file; the existing wrappers are the reference.
 3. Wire the spec gate into the tool's file-editing hook: call `python3 scripts/check-spec-gate.py` with the hook's JSON on stdin (`tool_input` with `file_path` or a patch, and `cwd`) or with `--path <files>`. Exit code 2 means the edit is blocked.
 4. Make sure the tool reads `AGENTS.md`, or point its own instruction file at it.
 
@@ -69,7 +84,7 @@ CI (`.github/workflows/ci.yml`) runs the Project Commands from `AGENTS.md` on ev
 
 Project-specific rules belong in the `## Project Rules` section of [AGENTS.md](../AGENTS.md), after Project Commands. Put safety limits, evidence rules, sources of truth and similar project constraints there.
 
-`init-project` records the template in `triforce.json`. Run `python3 scripts/triforce upgrade` to open a pull request on a `triforce/upgrade-<sha>` branch with the template's current scripts, role profiles, skill, hooks, gate, review-label workflow and this guide. `AGENTS.md` takes the template's text but keeps your Tool Bindings and Project Commands tables and your Project Rules section. `.github/workflows/ci.yml` is never overwritten; the pull request links the template's version when it differs. Files the template stopped shipping are left in place. Have the Reviewer check the pull request for project-specific edits it would lose, then merge it. There is one upgrade pull request at a time, on `triforce/upgrade`. Running `upgrade` while it is open adds the template's newer files to it as another commit, so it is revised like any other pull request: the Reviewer re-reviews it and resolves its own comments. If `upgrade` fails before the pull request opens, running it again continues the same branch. It never discards, resets or overwrites anything on that branch: if the branch holds uncommitted or untracked files, commits `upgrade` did not make, or ignored files where it would write, it stops and says how to finish by hand.
+`init-project` records the template in `triforce.json`. Run `python3 scripts/triforce upgrade` to open a pull request on a `triforce/upgrade-<sha>` branch with the template's current scripts, role files, role wrappers, skill, hooks, gate, review-label workflow and this guide. `AGENTS.md` takes the template's text but keeps your Tool Bindings and Project Commands tables and your Project Rules section. A kept table whose header matches the template's stays as it is. When the header differs, the table is rebuilt with the template's columns: your values stay where that column exists, the template fills columns you lack, and extra rows of yours follow the template's rows. `.github/workflows/ci.yml` is never overwritten; the pull request links the template's version when it differs. Files the template stopped shipping are left in place. Have the Reviewer check the pull request for project-specific edits it would lose, then merge it. There is one upgrade pull request at a time, on `triforce/upgrade`. Running `upgrade` while it is open adds the template's newer files to it as another commit, so it is revised like any other pull request: the Reviewer re-reviews it and resolves its own comments. If `upgrade` fails before the pull request opens, running it again continues the same branch. It never discards, resets or overwrites anything on that branch: if the branch holds uncommitted or untracked files, commits `upgrade` did not make, or ignored files where it would write, it stops and says how to finish by hand.
 
 A project created before `upgrade` existed can run the template's copy once: `python3 <template checkout>/scripts/triforce upgrade --from <owner>/<template repo>` from the project folder. The upgrade records the template in `triforce.json`, so later runs need no `--from`.
 

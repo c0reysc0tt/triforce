@@ -67,6 +67,7 @@ LIST_LIMIT = 10000  # gh cuts lists short (30 by default); the board holds every
 UPGRADE_BRANCH = "triforce/upgrade"
 # Files a project takes from the template unchanged. A path ending in / covers every file under it.
 UPGRADE_FILES = (
+    ".agents/roles/",
     ".agents/skills/spec-workflow/",
     ".claude/agents/tpo.md",
     ".claude/settings.json",
@@ -444,7 +445,7 @@ def project_commands(text: str) -> dict[str, str | None]:
         line = line.strip()
         if not line.startswith("|"):
             continue
-        cells = [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip("|"))]
+        cells = [c.replace("\\|", "|") for c in split_table_row(line)]
         if len(cells) < 2 or set(cells[0]) <= {"-", " ", ":"} or cells[0].lower() == "purpose":
             continue
         code = re.fullmatch(r"`(.+)`", cells[1])
@@ -650,11 +651,116 @@ def section_span(text: str, heading: str) -> tuple[int, int] | None:
     return (start, len(text))
 
 
+def is_unescaped_pipe(text: str, index: int) -> bool:
+    return text[index] == "|" and (index == 0 or text[index - 1] != "\\")
+
+
+def split_table_row(line: str) -> list[str]:
+    body = line.strip()
+    if body.startswith("|") and is_unescaped_pipe(body, 0):
+        body = body[1:]
+    if body.endswith("|") and is_unescaped_pipe(body, len(body) - 1):
+        body = body[:-1]
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", body)]
+
+
+def is_separator_row(cells: list[str]) -> bool:
+    return bool(cells) and all(re.fullmatch(r":?-+:?", cell.replace(" ", "")) for cell in cells)
+
+
+def parse_md_table(text: str) -> tuple[list[str], list[list[str]]] | None:
+    lines = [line for line in text.splitlines() if line.startswith("|")]
+    if len(lines) < 2:
+        return None
+    header = split_table_row(lines[0])
+    rows = []
+    for line in lines[1:]:
+        cells = split_table_row(line)
+        if not is_separator_row(cells):
+            rows.append(cells)
+    return header, rows
+
+
+def format_md_table(header: list[str], rows: list[list[str]], newline: str) -> str:
+    def fmt(cells: list[str]) -> str:
+        return "| " + " | ".join(cells) + " |" + newline
+
+    text = fmt(header) + fmt(["---"] * len(header))
+    for row in rows:
+        padded = list(row) + [""] * (len(header) - len(row))
+        text += fmt(padded[:len(header)])
+    return text
+
+
+def column_index(header: list[str]) -> dict[str, int]:
+    """Map header text, ignoring case, to the first matching column."""
+    found: dict[str, int] = {}
+    for index, name in enumerate(header):
+        key = name.strip().lower()
+        if key not in found:
+            found[key] = index
+    return found
+
+
+def row_key(row: list[str]) -> str:
+    return row[0].strip().lower() if row else ""
+
+
+def cell_value(row: list[str], index: int | None) -> str:
+    if index is None or index >= len(row):
+        return ""
+    return row[index]
+
+
+def merge_kept_table(template_table: str, project_table: str) -> str:
+    """Keep a project's table, or rebuild it on the template header when the headers differ."""
+    parsed_template, parsed_project = parse_md_table(template_table), parse_md_table(project_table)
+    if not parsed_template or not parsed_project:
+        return project_table
+    template_header, template_rows = parsed_template
+    project_header, project_rows = parsed_project
+    if template_header == project_header:
+        return project_table
+    project_cols = column_index(project_header)
+    project_by_key: dict[str, list[str]] = {}
+    for row in project_rows:
+        key = row_key(row)
+        if key and key not in project_by_key:
+            project_by_key[key] = row
+    template_keys = {row_key(row) for row in template_rows if row_key(row)}
+    out_rows = []
+    for template_row in template_rows:
+        key = row_key(template_row)
+        project_row = project_by_key.get(key) if key else None
+        cells = []
+        for index, column in enumerate(template_header):
+            project_col = project_cols.get(column.strip().lower())
+            if project_row is not None and project_col is not None:
+                cells.append(cell_value(project_row, project_col))
+            else:
+                cells.append(cell_value(template_row, index))
+        out_rows.append(cells)
+    matched = set()
+    for project_row in project_rows:
+        key = row_key(project_row)
+        if key and key in template_keys and key not in matched:
+            matched.add(key)
+            continue
+        cells = []
+        for column in template_header:
+            project_col = project_cols.get(column.strip().lower())
+            cells.append(cell_value(project_row, project_col) if project_col is not None else "")
+        out_rows.append(cells)
+    newline = "\r\n" if "\r\n" in project_table else "\n"
+    return format_md_table(template_header, out_rows, newline)
+
+
 def merge_agents(template_text: str, project_text: str) -> str:
     for heading in AGENTS_KEPT_TABLES:
         theirs, ours = table_span(template_text, heading), table_span(project_text, heading)
         if theirs and ours:
-            template_text = template_text[:theirs[0]] + project_text[ours[0]:ours[1]] + template_text[theirs[1]:]
+            kept = merge_kept_table(template_text[theirs[0]:theirs[1]], project_text[ours[0]:ours[1]])
+            template_text = template_text[:theirs[0]] + kept + template_text[theirs[1]:]
     theirs = section_span(template_text, AGENTS_KEPT_SECTION)
     ours = section_span(project_text, AGENTS_KEPT_SECTION)
     if theirs and ours:
