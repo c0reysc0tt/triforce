@@ -247,12 +247,26 @@ def listed_label_names() -> set[str]:
     return names
 
 
+def create_label_unless_present(name: str, color: str, description: str) -> None:
+    if name.lower() in listed_label_names():
+        return
+    result = gh("label", "create", name, "--color", color, "--description", description, check=False)
+    if result.returncode == 0:
+        return
+    if name.lower() in listed_label_names():
+        return
+    detail = (result.stderr or result.stdout).strip()
+    hint = ""
+    if "scope" in detail and "project" in detail:
+        hint = " Run `gh auth refresh -s project` to grant board access."
+    raise Fail(f"`gh label create {name}` failed: {detail}{hint}")
+
+
 def ensure_labels() -> None:
     for name, (color, description) in LABELS.items():
         gh("label", "create", name, "--color", color, "--description", description, "--force")
     name, color, description = GATE_LABEL
-    if name.lower() not in listed_label_names():
-        gh("label", "create", name, "--color", color, "--description", description)
+    create_label_unless_present(name, color, description)
 
 
 # --- commands ----------------------------------------------------------------

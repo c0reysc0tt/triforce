@@ -18,6 +18,8 @@ If the Owner's first message, or the prompt that started the session, makes the 
 - reviewing a pull request: Reviewer
 - writing or changing a spec, plan or issues: Planner
 
+Starting a `gate` issue is Planner or Reviewer work. The role is clear only when the message names that role, for example "you're the Planner, start issue 8" or "you're the Reviewer, start issue 8". A session that already holds Planner or Reviewer may be asked to "start issue <n>". A bare "start issue <n>" does not choose a role: two roles can do that work, and picking or working on an issue is otherwise Worker work.
+
 If the message names steps of two roles, it is not clear. Anything else is not clear, including "hi", "what's going on with this repo?", and "fix the login bug". A request to change code is not enough to pick the Worker: the Worker takes issues, not free-form requests.
 
 When the role is not clear, reply with this menu and wait. Fill each `<tool>` from Tool Bindings, and use the project's name for `<project>`:
@@ -68,7 +70,7 @@ Every handoff is an issue number, a PR number, a board status, a label or a comm
 | --- | --- | --- |
 | Spec | Planner with Owner | `specs/<slug>/` with numbered criteria (`R1`, `R2`, …), approved phase by phase, pushed to the default branch |
 | Track | Planner | One issue per PR-sized slice, then `scripts/triforce status <n> Ready`. A gate issue (research, audit or go/no-go, no code) is labelled `gate` and states its outcome words |
-| Gate | Planner or Reviewer | The Owner asks the Planner or Reviewer to "start issue <n>". They do the work the issue asks for and post the result as an issue comment that begins with one of the issue's outcome words. The Owner closes it |
+| Gate | Planner or Reviewer | The Owner names the Planner or the Reviewer, for example "you're the Planner, start issue <n>" or "you're the Reviewer, start issue <n>". A session that already chose that role may be asked to "start issue <n>". They do the work the issue asks for and post the result as an issue comment that begins with one of the issue's outcome words. The Owner closes it |
 | Pick | Worker | `scripts/triforce next` (the first Ready, unblocked issue in board order that is not labelled `gate`: the Owner sets priority by dragging cards), then `scripts/triforce start <n>`, which claims the issue and creates its worktree at `../<repo>.worktrees/feat/<n>-<slug>`. `next` never offers a `gate` issue; `start` refuses one |
 | Build | Worker | Implement in that worktree; `scripts/triforce check fast` before each commit |
 | Open | Worker | Push, open a PR that closes the issue and checks off its criteria, `scripts/triforce status <n> "In Review"`, then `scripts/triforce ci <pr>` |

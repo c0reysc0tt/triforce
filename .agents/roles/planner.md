@@ -46,4 +46,4 @@ A gate issue states:
 - the outcome words (for example `CERTIFIED` / `NOT CERTIFIED`)
 - the `gate` label (`gh issue create` or `gh issue edit` with `--label gate`)
 
-The Worker never picks up a `gate` issue. When the Owner asks you to "start issue <n>" for a gate issue, do the work the issue asks for and post the result as an issue comment that begins with one of the issue's outcome words. Do not open a pull request, and do not use PR verdicts (`approve` / `changes`). The Owner closes the issue.
+The Worker never picks up a `gate` issue. The Owner starts this work by naming the Planner, for example "you're the Planner, start issue <n>", or by asking a session that already chose the Planner role to "start issue <n>". Do the work the issue asks for and post the result as an issue comment that begins with one of the issue's outcome words. Do not open a pull request, and do not use PR verdicts (`approve` / `changes`). The Owner closes the issue.

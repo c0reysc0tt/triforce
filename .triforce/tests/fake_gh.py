@@ -25,6 +25,11 @@ def fail(message):
     sys.exit(1)
 
 
+def save():
+    with open(os.environ["FAKE_GH_STATE"], "w") as f:
+        json.dump(state, f)
+
+
 repo = state.get("repo", "owner/app")
 head = args[:2]
 if head == ["repo", "view"]:
@@ -58,14 +63,23 @@ if head == ["label", "create"]:
     existing = next((lab for lab in labels if str(lab.get("name", "")).lower() == name.lower()), None)
     color = args[args.index("--color") + 1] if "--color" in args else ""
     description = args[args.index("--description") + 1] if "--description" in args else ""
+    if state.get("label_create_error") and name.lower() == str(state["label_create_error"]).lower():
+        fail(state.get("label_create_error_message", f"label {name} create failed"))
+    if state.get("label_create_race") and name.lower() == str(state["label_create_race"]).lower() and "--force" not in args:
+        if existing is None:
+            labels.append({"name": name, "color": color, "description": description})
+            save()
+        fail(f"label {name} already exists")
     if existing is not None:
         if "--force" not in args:
             fail(f"label {name} already exists")
         existing["name"] = name
         existing["color"] = color
         existing["description"] = description
+        save()
         sys.exit(0)
     labels.append({"name": name, "color": color, "description": description})
+    save()
     sys.exit(0)
 if head in (["project", "item-edit"], ["project", "link"], ["pr", "edit"]):
     sys.exit(0)

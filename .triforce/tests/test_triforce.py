@@ -1065,6 +1065,25 @@ class Review(TriforceTestCase):
         [listing] = [c["args"] for c in self.calls() if c["args"][:2] == ["label", "list"]]
         self.assertIn("--limit", listing)
 
+    def test_review_concurrent_gate_create_still_sets_verdict_label(self) -> None:
+        self.state["label_create_race"] = "gate"
+        result = self.run_tri("review", "12", "--verdict", "approve", "--sha", self.HEAD,
+                              "--body-file", "-", stdin="Looks good.\n")
+        self.assertOk(result)
+        listings = [c["args"] for c in self.calls() if c["args"][:2] == ["label", "list"]]
+        self.assertGreaterEqual(len(listings), 2)
+        [edit] = [c["args"] for c in self.calls() if c["args"][:2] == ["pr", "edit"]]
+        self.assertEqual(edit[edit.index("--add-label") + 1], "review-approved")
+
+    def test_gate_create_failure_is_preserved_when_label_still_absent(self) -> None:
+        self.state["label_create_error"] = "gate"
+        self.state["label_create_error_message"] = "label gate create exploded"
+        result = self.run_tri("review", "12", "--verdict", "approve", "--sha", self.HEAD,
+                              "--body-file", "-", stdin="Looks good.\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("label gate create exploded", result.stderr)
+        self.assertFalse([c for c in self.calls() if c["args"][:2] == ["pr", "edit"]])
+
 
 class SetupBoard(TriforceTestCase):
     def test_creates_board_with_statuses(self) -> None:
@@ -1125,6 +1144,16 @@ class SetupBoard(TriforceTestCase):
         self.assertFalse(any(args[2].lower() == "gate" for args in created))
         [listing] = [c["args"] for c in self.calls() if c["args"][:2] == ["label", "list"]]
         self.assertIn("--limit", listing)
+
+    def test_setup_board_concurrent_gate_create_succeeds(self) -> None:
+        self.state["projects"] = [{"number": 4, "title": "Triforce"}]
+        self.state["label_create_race"] = "GATE"
+        result = self.run_tri("setup-board")
+        self.assertOk(result)
+        listings = [c["args"] for c in self.calls() if c["args"][:2] == ["label", "list"]]
+        self.assertGreaterEqual(len(listings), 2)
+        created = [c["args"][2] for c in self.calls() if c["args"][:2] == ["label", "create"]]
+        self.assertIn("gate", created)
 
 
 if __name__ == "__main__":
