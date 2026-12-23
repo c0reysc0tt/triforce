@@ -34,7 +34,8 @@
                                     While that pull request is open, a clean branch in sync with origin
                                     can take a newer template: an edit made on the branch is kept when
                                     the template file did not change, and upgrade stops when both
-                                    changed. Without an open pull request, commits upgrade did not
+                                    changed. A missing triforce.json is created with the template
+                                    value. Without an open pull request, commits upgrade did not
                                     make are refused. It never discards, resets, force-pushes or
                                     overwrites an edit made on the branch.
 
@@ -509,10 +510,33 @@ def cmd_start(issue: str, resume: bool = False) -> int:
     return 0
 
 
+def split_nul(output: str) -> list[str]:
+    return [item for item in output.split("\0") if item]
+
+
+def porcelain_z_entries(status: str) -> list[tuple[str, str]]:
+    """Parse `git status --porcelain -z` into (code, path) pairs.
+
+    Rename and copy records store the destination first, then the original path.
+    """
+    items = split_nul(status)
+    entries: list[tuple[str, str]] = []
+    index = 0
+    while index < len(items):
+        record = items[index]
+        code = record[:2]
+        path = record[3:] if len(record) > 3 else ""
+        entries.append((code, path))
+        if "R" in code or "C" in code:
+            index += 1
+        index += 1
+    return entries
+
+
 def ignored_files(path: Path, *pathspec: str) -> list[str]:
     """Ignored files in a worktree: git worktree remove and rmtree delete them without asking."""
-    status = git("status", "--porcelain", "--ignored", "--", *pathspec, cwd=path, check=False).stdout
-    return [line[3:] for line in status.splitlines() if line.startswith("!! ")]
+    status = git("status", "--porcelain", "-z", "--ignored", "--", *pathspec, cwd=path, check=False).stdout
+    return [name for code, name in porcelain_z_entries(status) if code == "!!"]
 
 
 def merged_worktrees(main: Path, keep: str | None = None) -> list[tuple[str, Path, str | None, list[str]]]:
@@ -1064,10 +1088,13 @@ def merge_agents(template_text: str, project_text: str) -> str:
     return template_text
 
 
+def owned_by_upgrade(name: str) -> bool:
+    return any(name == entry or (entry.endswith("/") and name.startswith(entry)) for entry in UPGRADE_FILES)
+
+
 def template_files(clone: Path) -> list[str]:
-    tracked = git("ls-files", cwd=clone).stdout.splitlines()
-    return sorted(f for f in tracked
-                  if any(f == entry or (entry.endswith("/") and f.startswith(entry)) for entry in UPGRADE_FILES))
+    tracked = split_nul(git("ls-files", "-z", cwd=clone).stdout)
+    return sorted(f for f in tracked if owned_by_upgrade(f))
 
 
 def directory_case_insensitive(directory: Path) -> bool:
@@ -1165,12 +1192,8 @@ def assert_safe_destination(root: Path, relative: str | Path) -> Path:
 
 def held_paths(path: Path) -> list[str]:
     """Ignored and untracked paths in a worktree, including files inside ignored folders."""
-    status = git("status", "--porcelain", "--ignored", "-uall", cwd=path, check=False).stdout
-    held = []
-    for line in status.splitlines():
-        if line.startswith("!! ") or line.startswith("?? "):
-            held.append(line[3:])
-    return held
+    status = git("status", "--porcelain", "-z", "--ignored", "-uall", cwd=path, check=False).stdout
+    return [name for code, name in porcelain_z_entries(status) if code in {"!!", "??"}]
 
 
 def path_occupied(root: Path, target: str, held: str) -> bool:
@@ -1282,9 +1305,7 @@ def tree_entry(cwd: Path, rev: str, path: str) -> tuple[str, str] | None:
         meta, name = record.split("\t", 1)
         if name != path:
             continue
-        mode, kind, blob = meta.split()
-        if kind != "blob":
-            return (mode, blob)
+        mode, _, blob = meta.split()
         return (mode, blob)
     return None
 
@@ -1297,9 +1318,8 @@ def blob_bytes(cwd: Path, rev: str, path: str) -> bytes | None:
 
 
 def files_at(clone: Path, rev: str) -> list[str]:
-    tracked = git("ls-tree", "-r", "--name-only", rev, cwd=clone).stdout.splitlines()
-    return sorted(f for f in tracked
-                  if any(f == entry or (entry.endswith("/") and f.startswith(entry)) for entry in UPGRADE_FILES))
+    tracked = split_nul(git("ls-tree", "-r", "--name-only", "-z", rev, cwd=clone).stdout)
+    return sorted(f for f in tracked if owned_by_upgrade(f))
 
 
 def is_upgrade_commit(subject: str) -> bool:
@@ -1343,31 +1363,58 @@ def fetch_template_commit(clone: Path, spec: str) -> None:
     git("fetch", "--quiet", "--no-tags", "origin", cwd=clone, check=False)
 
 
-def manual_upgrade_steps(path: Path, source: str, ref: str | None, old_sha: str, new_sha: str,
-                         short_new: str) -> str:
+def deleted_template_paths(path: Path, clone: Path, old_sha: str) -> list[str]:
+    """Template-owned paths, and AGENTS.md, that the old template has and HEAD does not."""
+    names = files_at(clone, old_sha)
+    if tree_entry(clone, old_sha, "AGENTS.md") is not None:
+        names.append("AGENTS.md")
+    return [name for name in names if tree_entry(path, "HEAD", name) is None]
+
+
+def manual_upgrade_steps(path: Path, clone: Path, source: str, ref: str | None, old_sha: str,
+                         new_sha: str, short_new: str) -> str:
     folder = Path(tempfile.gettempdir()) / f"triforce-template-{uuid.uuid4().hex}"
-    clone = ["gh", "repo", "clone", source, str(folder), "--", "--quiet"]
+    clone_cmd = ["gh", "repo", "clone", source, str(folder), "--", "--quiet"]
     if ref:
-        clone += ["--branch", ref]
+        clone_cmd += ["--branch", ref]
+    deleted = deleted_template_paths(path, clone, old_sha)
+    restored = [name for name in deleted
+                if tree_entry(clone, old_sha, name) != tree_entry(clone, new_sha, name)]
     paths = [*UPGRADE_FILES, "AGENTS.md"]
     quoted_paths = " ".join(shlex.quote(item) for item in paths)
+    excludes = " ".join(shlex.quote(f":(exclude){name}") for name in deleted)
+    diff_paths = f"{quoted_paths} {excludes}".strip()
     worktree = shlex.quote(str(path))
-    return "\n".join([
+    nothing_else = git(
+        "diff", "--binary", "--quiet", old_sha, new_sha, "--",
+        *paths, *[f":(exclude){name}" for name in deleted],
+        cwd=clone, check=False).returncode == 0
+    lines = [
         "Finish by hand with:",
-        " ".join(shlex.quote(part) for part in clone),
-        f"git -C {worktree} fetch --no-tags {shlex.quote(str(folder))} HEAD",
-        f"git -C {worktree} diff --binary {old_sha} {new_sha} -- {quoted_paths} | "
-        f"git -C {worktree} apply --3way --index",
-        "# resolve any conflicts and git add them, then:",
-        f"git -C {worktree} commit -m {shlex.quote(f'{UPGRADE_SUBJECT} {source}@{short_new}')}",
+        " ".join(shlex.quote(part) for part in clone_cmd),
+        f"git -C {worktree} fetch --no-tags {shlex.quote(str(folder))} {old_sha} {new_sha}",
+    ]
+    if not nothing_else:
+        lines.append(
+            f"git -C {worktree} diff --binary {old_sha} {new_sha} -- {diff_paths} | "
+            f"git -C {worktree} apply --3way --index")
+        lines.append("# resolve any conflicts and git add them, then:")
+    for name in restored:
+        lines.append(f"# {name} stays deleted unless you restore it:")
+        lines.append(f"git -C {worktree} checkout {new_sha} -- {shlex.quote(name)}")
+    lines += [
+        f"git -C {worktree} commit --allow-empty -m "
+        f"{shlex.quote(f'{UPGRADE_SUBJECT} {source}@{short_new}')}",
         f"git -C {worktree} push",
-    ])
+    ]
+    return "\n".join(lines)
 
 
 def check_upgrade_sync(path: Path, branch: str, remote_head: str | None) -> None:
-    leftover = git("status", "--porcelain", cwd=path).stdout.strip()
+    leftover = porcelain_z_entries(git("status", "--porcelain", "-z", cwd=path).stdout)
     if leftover:
-        raise Fail(f"{path} has uncommitted or untracked files ({summarise(leftover.splitlines())}). "
+        listed = [f"{code} {name}" for code, name in leftover]
+        raise Fail(f"{path} has uncommitted or untracked files ({summarise(listed)}). "
                    "Commit, move or remove them, then run upgrade again.")
     if not remote_head:
         return
@@ -1399,10 +1446,7 @@ def old_template_commit(path: Path, base: str, clone: Path, source: str) -> str:
         raise Fail(f"{path} has commits but none is an upgrade commit, so the old template cannot be "
                    "identified. Finish by hand, or merge or close the pull request first.")
     match = UPGRADE_COMMIT_RE.match(newest)
-    named_source, spec = match.group("source"), match.group("sha")
-    if named_source != source:
-        raise Fail(f"the newest upgrade commit names {named_source}@{spec}, which cannot be resolved in "
-                   f"{source}. Finish by hand, or merge or close the pull request first.")
+    spec = match.group("sha")
     resolved = resolve_template_commit(clone, spec)
     if resolved is None:
         fetch_template_commit(clone, spec)
@@ -1484,19 +1528,29 @@ def classify_upgrade(path: Path, clone: Path, old_sha: str, new_sha: str) -> tup
 
 
 def read_upgrade_config(path: Path) -> dict | None:
+    """Return the config object, or None when the file is missing.
+
+    A file that exists but is not valid UTF-8 or not valid JSON stops upgrade.
+    """
     target = path / CONFIG
-    if not target.is_file():
+    if not os.path.lexists(target):
         return None
     try:
-        config = json.loads(target.read_text())
-    except (OSError, json.JSONDecodeError):
+        raw = target.read_bytes()
+    except OSError as error:
+        raise Fail(f"{CONFIG} cannot be read ({error}), so upgrade would lose the board settings. "
+                   "Fix the file, then run upgrade again.")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Fail(f"{CONFIG} is not valid UTF-8, so upgrade would lose the board settings. "
+                   "Fix the file, then run upgrade again.")
+    try:
+        config = json.loads(text)
+    except json.JSONDecodeError:
         raise Fail(f"{CONFIG} is not valid JSON, so upgrade would lose the board settings. "
                    "Fix the file, then run upgrade again.")
     return config if isinstance(config, dict) else None
-
-
-def write_classified_file(clone: Path, path: Path, name: str) -> None:
-    copy_file(clone / name, path / name, path)
 
 
 def cmd_upgrade(source: str | None, ref: str | None) -> int:
@@ -1544,7 +1598,6 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
 
         files = template_files(clone)
         missing = create_only_missing(path)
-        targets = files + ["AGENTS.md", CONFIG] + missing
         kept: list[str] = []
         classified = range_has_commits(path, base)
         actions: dict[str, str] = {}
@@ -1554,23 +1607,41 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
             old_sha = old_template_commit(path, base, clone, source)
             actions, payloads, conflicts, kept = classify_upgrade(path, clone, old_sha, new_sha)
             if conflicts:
-                steps = manual_upgrade_steps(path, source, ref, old_sha, new_sha, sha)
+                steps = manual_upgrade_steps(path, clone, source, ref, old_sha, new_sha, sha)
                 raise Fail("upgrade would lose edits made on this branch in "
                            + ", ".join(conflicts) + ".\n" + steps)
-        for name in files + ["AGENTS.md", CONFIG] + list(UPGRADE_CREATE_ONLY):
+        for name in ("AGENTS.md", CONFIG):
+            target = path / name
+            if os.path.lexists(target) and target.is_symlink():
+                raise Fail(f"{name} is a symlink, so upgrade would change the file it points to. "
+                           f"Replace the link with a regular file, then run upgrade again.")
+        config_missing = not os.path.lexists(path / CONFIG)
+        config = None if config_missing else read_upgrade_config(path)
+        write_config = config_missing or (isinstance(config, dict) and config.get("template") != source)
+        writes: list[str] = []
+        if classified:
+            writes.extend(name for name, action in actions.items() if action == "write")
+        else:
+            writes.extend(files)
+            if (clone / "AGENTS.md").is_file():
+                writes.append("AGENTS.md")
+        if write_config:
+            writes.append(CONFIG)
+        writes.extend(missing)
+        writes = list(dict.fromkeys(writes))
+        for name in [*writes, *UPGRADE_CREATE_ONLY]:
             assert_safe_destination(path, name)
         # AGENTS.md and the config are rewritten in place, so a link there would be
         # written through, changing a file elsewhere. Refuse instead.
         for name in ("AGENTS.md", CONFIG):
-            if assert_safe_destination(path, name).is_symlink():
+            if name in writes and assert_safe_destination(path, name).is_symlink():
                 raise Fail(f"{name} is a symlink, so upgrade would change the file it points to. "
                            f"Replace the link with a regular file, then run upgrade again.")
-        config = read_upgrade_config(path)
         # -uall lists files inside an ignored folder, so a sibling can be kept
         # while a write onto an ignored path still stops.
         held = held_paths(path)
-        written = files + ["AGENTS.md", CONFIG] + list(UPGRADE_CREATE_ONLY)
-        clash = [f for f in written if any(path_occupied(path, f, item) for item in held)]
+        clash = [f for f in [*writes, *UPGRADE_CREATE_ONLY]
+                 if any(path_occupied(path, f, item) for item in held)]
         ignored_missing = [name for name in missing
                            if git("check-ignore", "-q", "--", name, cwd=path, check=False).returncode == 0]
         clash = sorted(set(clash + ignored_missing))
@@ -1581,7 +1652,7 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
             for name, action in actions.items():
                 if action != "write" or name == "AGENTS.md":
                     continue
-                write_classified_file(clone, path, name)
+                copy_file(clone / name, path / name, path)
             if actions.get("AGENTS.md") == "write":
                 agents_target = assert_safe_destination(path, "AGENTS.md")
                 payload = payloads.get("AGENTS.md")
@@ -1600,28 +1671,49 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
                     merged = merge_agents(merged, agents_target.read_bytes().decode("utf-8"))
                 agents_target.write_bytes(merged.encode("utf-8"))
         seed_create_only(clone, path, list(UPGRADE_CREATE_ONLY))
-        config_target = assert_safe_destination(path, CONFIG)
-        if config is not None and config.get("template") != source:
-            config["template"] = source
-            config_target.write_text(json.dumps(config, indent=2) + "\n")
+        if write_config:
+            config_target = assert_safe_destination(path, CONFIG)
+            written = {} if config_missing or not isinstance(config, dict) else dict(config)
+            written["template"] = source
+            config_target.write_text(json.dumps(written, indent=2) + "\n")
         differs = [name for name in UPGRADE_COMPARE
                    if (clone / name).is_file() and (not (path / name).is_file()
                                                     or (clone / name).read_bytes() != (path / name).read_bytes())]
 
-        git("add", "-A", cwd=path)
-        # Ignore rules can hide a newly shipped path; stage the template files anyway.
-        staged = [name for name in targets if (path / name).exists() or (path / name).is_symlink()]
+        # Ignore rules can hide a newly shipped path; stage only the paths this run writes.
+        staged = [name for name in writes if (path / name).exists() or (path / name).is_symlink()]
         if staged:
             git("add", "-f", "--", *staged, cwd=path)
         committed = git("diff", "--cached", "--quiet", cwd=path, check=False).returncode != 0
         if committed:
             git("-c", "core.hooksPath=/dev/null", "commit", "--quiet", "-m",
                 f"{UPGRADE_SUBJECT} {source}@{sha}", cwd=path)
-        changed = git("diff", "--name-only", f"{base}...HEAD", cwd=path).stdout.split()
+        changed = split_nul(git("diff", "--name-only", "-z", f"{base}...HEAD", cwd=path).stdout)
         if kept:
             print(KEPT_EDITS_HEADING + ":")
             for name in kept:
                 print(f"- {name}")
+        lines = [f"Brings the Triforce template's shared files up to {source}@{sha}.", "",
+                 "Changed:", *[f"- `{name}`" for name in changed], "",
+                 "`AGENTS.md` takes the template's text with this project's Tool Bindings and Project Commands "
+                 "tables and its Project Rules section kept, unless an edit made on this branch is kept instead. "
+                 "Files the template no longer ships are not deleted. "
+                 "Running upgrade again while this is open adds the template's newer files here when that would "
+                 "not lose an edit made on the branch.",
+                 ""]
+        if kept:
+            lines += [KEPT_EDITS_HEADING + ":", *[f"- `{name}`" for name in kept], ""]
+        lines += ["This upgrade commit skipped the pre-commit hook so a project whose own checks fail can still "
+                 "receive the upgrade. CI checks the change.",
+                 "",
+                 "After merging, run `scripts/triforce check setup` once so the pre-commit hook is turned on "
+                 "in your clone."]
+        if differs:
+            lines += ["", "Differs from the template, not changed (compare by hand):",
+                      *[f"- [`{name}`](https://github.com/{source}/blob/{sha}/{name})" for name in differs]]
+        lines += ["", "Review: check the files listed above, including any kept edits made on this branch, "
+                  "and that no project-specific edit is lost."]
+        title, body = f"Upgrade Triforce to {source}@{sha}", "\n".join(lines)
         if not changed:
             print(f"Up to date with {source}@{sha}.")
             leftovers = ignored_files(path)
@@ -1639,41 +1731,21 @@ def cmd_upgrade(source: str | None, ref: str | None) -> int:
                       f"https://github.com/{source}/blob/{sha}/{name}")
             return 0
         if existing and not committed:
+            if kept:
+                gh("pr", "edit", str(existing["number"]), "--body", body)
             print(f"{existing['url']} already has {source}@{sha}; nothing to add.")
             return 0
         git("push", "--quiet", "-u", "origin", branch, cwd=path)
-
-    lines = [f"Brings the Triforce template's shared files up to {source}@{sha}.", "",
-             "Changed:", *[f"- `{name}`" for name in changed], "",
-             "`AGENTS.md` takes the template's text with this project's Tool Bindings and Project Commands "
-             "tables and its Project Rules section kept, unless an edit made on this branch is kept instead. "
-             "Files the template no longer ships are not deleted. "
-             "Running upgrade again while this is open adds the template's newer files here when that would "
-             "not lose an edit made on the branch.",
-             ""]
-    if kept:
-        lines += [KEPT_EDITS_HEADING + ":", *[f"- `{name}`" for name in kept], ""]
-    lines += ["This upgrade commit skipped the pre-commit hook so a project whose own checks fail can still "
-             "receive the upgrade. CI checks the change.",
-             "",
-             "After merging, run `scripts/triforce check setup` once so the pre-commit hook is turned on "
-             "in your clone."]
-    if differs:
-        lines += ["", "Differs from the template, not changed (compare by hand):",
-                  *[f"- [`{name}`](https://github.com/{source}/blob/{sha}/{name})" for name in differs]]
-    lines += ["", "Review: check the files listed above, including any kept edits made on this branch, "
-              "and that no project-specific edit is lost."]
-    title, body = f"Upgrade Triforce to {source}@{sha}", "\n".join(lines)
-    if existing:
-        gh("pr", "edit", str(existing["number"]), "--title", title, "--body", body)
-        print(f"Pushed {source}@{sha} to {existing['url']}. Ask the Reviewer to review it again.")
-    else:
-        url = gh("pr", "create", "--base", base.split("/", 1)[1], "--head", branch,
-                 "--title", title, "--body", body).stdout.strip()
-        print(f"Opened {url or 'the pull request'} from worktree {path}.")
-    for name in differs:
-        print(f"Note: {name} differs from the template's; compare it by hand.")
-    return 0
+        if existing:
+            gh("pr", "edit", str(existing["number"]), "--title", title, "--body", body)
+            print(f"Pushed {source}@{sha} to {existing['url']}. Ask the Reviewer to review it again.")
+        else:
+            url = gh("pr", "create", "--base", base.split("/", 1)[1], "--head", branch,
+                     "--title", title, "--body", body).stdout.strip()
+            print(f"Opened {url or 'the pull request'} from worktree {path}.")
+        for name in differs:
+            print(f"Note: {name} differs from the template's; compare it by hand.")
+        return 0
 
 
 def main(argv: list[str]) -> int:
@@ -1696,7 +1768,8 @@ def main(argv: list[str]) -> int:
         "Owner only: open a pull request that brings the template's shared files into this project. "
         "While that pull request is open, a clean branch in sync with origin can take a newer template: "
         "an edit made on the branch is kept when the template file did not change, and upgrade stops "
-        "when both changed. Without an open pull request, commits upgrade did not make are refused."))
+        "when both changed. A missing triforce.json is created with the template value. Without an "
+        "open pull request, commits upgrade did not make are refused."))
     p.add_argument("--from", dest="source"); p.add_argument("--ref")
     args = parser.parse_args(argv)
     try:

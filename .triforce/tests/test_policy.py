@@ -18,6 +18,7 @@ LIST_COMMANDS = {"list", "item-list"}
 # Calls whose command or required flag cannot be read. Each entry is (file, function, reason).
 UNREADABLE_ALLOWLIST = {
     ("scripts/triforce", "gh_json"): "forwards its arguments to gh(); callers of gh_json are checked",
+    ("scripts/triforce", "manual_upgrade_steps"): "diff pathspecs are built from UPGRADE_FILES and deleted paths",
 }
 # git worktree remove may appear only in these functions. The value names the ignored-file guard.
 WORKTREE_REMOVE_FUNCS = {
@@ -223,17 +224,58 @@ def check_worktree_remove(tree: ast.AST, filename: str) -> list[str]:
     return breaches
 
 
+UPGRADE_PATH_FUNCS = {
+    "template_files", "files_at", "tree_entry", "ignored_files", "held_paths",
+    "check_upgrade_sync", "cmd_upgrade", "classify_upgrade", "deleted_template_paths",
+}
+
+
+def path_list_needs_nul(tokens: list[str | None]) -> bool:
+    strings = [value for value in tokens if value is not None]
+    if not strings:
+        return False
+    command = strings[0]
+    if command == "ls-files":
+        return True
+    if command == "ls-tree" and "--name-only" in strings:
+        return True
+    if command == "status" and "--porcelain" in strings:
+        return True
+    if command == "diff" and "--name-only" in strings:
+        return True
+    return False
+
+
+def check_upgrade_path_lists(tree: ast.AST, filename: str) -> list[str]:
+    breaches = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or call_name(node) != "git":
+            continue
+        function = enclosing_function(node)
+        if function not in UPGRADE_PATH_FUNCS:
+            continue
+        parsed = git_command_tokens(node)
+        if parsed is None:
+            continue
+        tokens, _starred = parsed
+        if path_list_needs_nul(tokens) and "-z" not in [value for value in tokens if value is not None]:
+            breaches.append(breach(filename, node, "upgrade git path lists must be NUL-delimited"))
+    return breaches
+
+
 def check_script(path: Path) -> list[str]:
     filename = str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else path.name
     tree = parse_source(path.read_text(encoding="utf-8"), filename)
     return (check_direct_gh(tree, filename) + check_list_limits(tree, filename)
-            + check_merges(tree, filename) + check_worktree_remove(tree, filename))
+            + check_merges(tree, filename) + check_worktree_remove(tree, filename)
+            + check_upgrade_path_lists(tree, filename))
 
 
 def check_source(source: str, filename: str = "snippet.py") -> list[str]:
     tree = parse_source(source, filename)
     return (check_direct_gh(tree, filename) + check_list_limits(tree, filename)
-            + check_merges(tree, filename) + check_worktree_remove(tree, filename))
+            + check_merges(tree, filename) + check_worktree_remove(tree, filename)
+            + check_upgrade_path_lists(tree, filename))
 
 
 def tool_word_re() -> re.Pattern[str]:
@@ -398,6 +440,13 @@ class Policy(unittest.TestCase):
             self.assertTrue(breaches)
             (folder / "worker.md").write_text("The dedicated reviewer checks the work.\n")
             self.assertEqual(check_role_files(folder), [])
+
+    def test_upgrade_path_lists_need_nul(self) -> None:
+        source = 'def files_at():\n    git("ls-tree", "-r", "--name-only", rev, cwd=clone)\n'
+        breaches = check_source(source)
+        self.assertTrue(any("NUL-delimited" in item for item in breaches))
+        source = 'def files_at():\n    git("ls-tree", "-r", "--name-only", "-z", rev, cwd=clone)\n'
+        self.assertEqual(check_source(source), [])
 
     def test_retired_term_negative(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
