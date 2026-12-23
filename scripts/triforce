@@ -11,8 +11,12 @@
                                     that is not on the board is refused. --resume is for whoever
                                     holds the claim, or when the Owner asks to resume it. Removes
                                     worktrees whose pull request has merged and that hold no ignored
-                                    files. A refusal changes nothing: no fetch, no worktree or branch
-                                    change, no board write. Refuses an issue labelled gate first.
+                                    files. An eligibility refusal, checked before any work,
+                                    changes nothing: no fetch, no worktree or branch change,
+                                    no board write. A late refusal because the status changed
+                                    leaves the prepared worktree and the board as they are.
+                                    Open blockers stop only a claim; resume and revision continue with a warning.
+                                    Refuses an issue labelled gate first.
   triforce clean [--yes]            Owner only: list merged worktrees, ignored files included;
                                     with --yes, remove them
   triforce status <issue> <status>  set an issue's board status: Ready, In Progress, In Review, Done
@@ -231,14 +235,37 @@ def blockers(body: str) -> list[int]:
     return found
 
 
-def open_blockers(body: str) -> list[int]:
-    """Issue numbers named on a 'blocked by' line whose state is not CLOSED."""
+def read_blockers(body: str) -> tuple[list[int], list[int]]:
+    """Open and unreadable blockers named on a 'blocked by' line.
+
+    Every named issue is read. An issue whose state is not CLOSED is open.
+    A read that fails is unreadable; later blockers are still read.
+    """
     waiting: list[int] = []
+    unreadable: list[int] = []
     for number in blockers(body):
-        state = gh_json("issue", "view", str(number), "--json", "state").get("state")
+        try:
+            state = gh_json("issue", "view", str(number), "--json", "state").get("state")
+        except Fail:
+            unreadable.append(number)
+            continue
         if state != "CLOSED":
             waiting.append(number)
-    return waiting
+    return waiting, unreadable
+
+
+def blocker_names(numbers: list[int]) -> str:
+    return ", ".join(f"#{n}" for n in numbers)
+
+
+def describe_blockers(waiting: list[int], unreadable: list[int]) -> str:
+    parts: list[str] = []
+    if waiting:
+        parts.append("blocked by " + blocker_names(waiting))
+    if unreadable:
+        noun = "a blocking issue" if len(unreadable) == 1 else "blocking issues"
+        parts.append(f"could not read {noun} " + blocker_names(unreadable))
+    return "; ".join(parts)
 
 
 def status_key(status: str | None) -> str:
@@ -255,13 +282,10 @@ def describe_board_status(on_board: bool, status: str | None) -> str:
 
 def warn_open_blockers(issue: str, body: str) -> None:
     """Resume and revise continue with a warning; claiming refuses instead."""
-    try:
-        waiting = open_blockers(body)
-    except Fail as error:
-        print(f"Warning: could not read a blocking issue of #{issue}: {error}", file=sys.stderr)
-        return
-    if waiting:
-        print(f"Warning: #{issue} is blocked by " + ", ".join(f"#{n}" for n in waiting),
+    waiting, unreadable = read_blockers(body)
+    detail = describe_blockers(waiting, unreadable)
+    if detail:
+        print(f"Warning: #{issue} is {detail}" if waiting else f"Warning: #{issue}: {detail}",
               file=sys.stderr)
 
 
@@ -316,20 +340,44 @@ def ensure_labels() -> None:
 
 # --- commands ----------------------------------------------------------------
 
-def cmd_status(issue: str, status: str) -> int:
-    status = canonical_status(status)
-    board = load_board()
-    url = gh_json("issue", "view", issue, "--json", "url")["url"]
-    item = gh_json("project", "item-add", *board_args(board), "--url", url, "--format", "json")["id"]
+def status_write_target(board: dict, status: str) -> tuple[str, str, str]:
+    """Project id, Status field id, and option id needed to write `status`."""
     project_id = gh_json("project", "view", *board_args(board), "--format", "json")["id"]
     field = status_field(board)
     option = next((o for o in field.get("options", []) if o.get("name") == status), None)
     if option is None:
         raise Fail(f"the board's Status field has no {status!r} option; add it in the board's settings.")
-    gh("project", "item-edit", "--id", item, "--project-id", project_id,
-       "--field-id", field["id"], "--single-select-option-id", option["id"])
+    return project_id, field["id"], option["id"]
+
+
+def write_item_status(item_id: str, project_id: str, field_id: str, option_id: str) -> None:
+    gh("project", "item-edit", "--id", item_id, "--project-id", project_id,
+       "--field-id", field_id, "--single-select-option-id", option_id)
+
+
+def cmd_status(issue: str, status: str) -> int:
+    status = canonical_status(status)
+    board = load_board()
+    url = gh_json("issue", "view", issue, "--json", "url")["url"]
+    item = gh_json("project", "item-add", *board_args(board), "--url", url, "--format", "json")["id"]
+    project_id, field_id, option_id = status_write_target(board, status)
+    write_item_status(item, project_id, field_id, option_id)
     print(f"#{issue} -> {status}")
     return 0
+
+
+def claim_ready_issue(issue: str) -> None:
+    """Write In Progress on the existing card. Never adds a card back to the board."""
+    board = load_board()
+    project_id, field_id, option_id = status_write_target(board, "In Progress")
+    prefix = issue_url_prefix(repo_slug())
+    on_board, current, item_id = lookup_board_item(issue, prefix)
+    if not on_board or not item_id or status_key(current) != "ready":
+        named = describe_board_status(on_board, current)
+        raise Fail(f"issue #{issue} status changed ({named}); "
+                   "leaving the status and the worktree as they are.")
+    write_item_status(item_id, project_id, field_id, option_id)
+    print(f"#{issue} -> In Progress")
 
 
 def cmd_next() -> int:
@@ -352,7 +400,9 @@ def cmd_next() -> int:
         if is_gate_issue(issue):
             skipped_gates += 1
             continue
-        waiting = open_blockers(issue.get("body") or "")
+        waiting, unreadable = read_blockers(issue.get("body") or "")
+        if unreadable:
+            raise Fail(f"#{number}: {describe_blockers([], unreadable)}.")
         if waiting:
             print(f"#{number} is Ready but blocked by " + ", ".join(f"#{b}" for b in waiting), file=sys.stderr)
             continue
@@ -382,9 +432,9 @@ def cmd_start(issue: str, resume: bool = False) -> int:
     on_board, current = lookup_board_status(issue)
     key = status_key(current) if on_board else ""
     if key == "ready":
-        waiting = open_blockers(body)
-        if waiting:
-            raise Fail(f"#{issue} is Ready but blocked by " + ", ".join(f"#{b}" for b in waiting) + ".")
+        waiting, unreadable = read_blockers(body)
+        if waiting or unreadable:
+            raise Fail(f"#{issue} is Ready but {describe_blockers(waiting, unreadable)}.")
         action = "claim"
     elif key == "in progress":
         if not resume:
@@ -446,12 +496,7 @@ def cmd_start(issue: str, resume: bool = False) -> int:
                    "default branch, then run start again.")
 
     if action == "claim":
-        on_board, current = lookup_board_status(issue)
-        if not on_board or status_key(current) != "ready":
-            named = describe_board_status(on_board, current)
-            raise Fail(f"issue #{issue} status changed ({named}); "
-                       "leaving the status and the worktree as they are.")
-        cmd_status(issue, "In Progress")
+        claim_ready_issue(issue)
     elif action == "review":
         print(f"#{issue} stays In Review (its pull request is open; revisions do not move it back).")
     print(f"Worktree: {path}\nBranch:   {branch}\nSpec:     specs/{slug}/")
@@ -548,22 +593,23 @@ def cmd_clean(yes: bool) -> int:
     return 0
 
 
-def lookup_board_status(issue: str) -> tuple[bool, str | None]:
-    """Whether this repository's issue is on the board, and its Status if so."""
+def lookup_board_item(issue: str, prefix: str | None = None) -> tuple[bool, str | None, str | None]:
+    """Whether this repository's issue is on the board, its Status, and its item id."""
     board = load_board()
-    prefix = issue_url_prefix(repo_slug())
+    if prefix is None:
+        prefix = issue_url_prefix(repo_slug())
     items = gh_json("project", "item-list", *board_args(board), "--format", "json", "--limit", str(LIST_LIMIT))["items"]
     for item in items:
         content = item.get("content") or {}
         if str(content.get("url", "")).lower() == f"{prefix}{issue}":
-            return True, item.get("status")
-    return False, None
+            return True, item.get("status"), item.get("id")
+    return False, None, None
 
 
-def board_status(issue: str) -> str | None:
-    """The issue's current status on the board, or None if it is not on the board."""
-    found, status = lookup_board_status(issue)
-    return status if found else None
+def lookup_board_status(issue: str) -> tuple[bool, str | None]:
+    """Whether this repository's issue is on the board, and its Status if so."""
+    found, status, _item_id = lookup_board_item(issue)
+    return found, status
 
 
 def project_commands(text: str) -> dict[str, str | None]:

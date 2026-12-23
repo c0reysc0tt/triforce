@@ -214,6 +214,14 @@ class Next(TriforceTestCase):
         self.state["issues"]["8"]["state"] = "CLOSED"
         self.assertEqual(self.run_tri("next").stdout.strip(), "4")
 
+    def test_unreadable_blocker_fails(self) -> None:
+        self.state["items"] = [item(3, "Ready"), item(4, "Ready")]
+        self.state["issues"]["3"]["body"] = "Spec: specs/widget/\nBlocked by #99"
+        result = self.run_tri("next")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not read a blocking issue #99", result.stderr)
+        self.assertNotEqual(result.stdout.strip(), "4")
+
 
 class Start(TriforceTestCase):
     def worktree(self) -> Path:
@@ -517,7 +525,7 @@ class StartEligibility(TriforceTestCase):
         merged = self.prepare_merged_worktree()
         result = self.start()
         self.assert_refused_without_change(result, merged)
-        self.assertIn("no issue 99", result.stderr)
+        self.assertIn("could not read a blocking issue #99", result.stderr)
 
     def test_start_and_next_share_open_blockers(self) -> None:
         self.state["issues"]["2"] = {"state": "OPEN", "body": ""}
@@ -533,8 +541,9 @@ class StartEligibility(TriforceTestCase):
         self.assertIn("blocked by #2", started.stderr)
         self.assertNotIn("#3", started.stderr)
         source = TRIFORCE.read_text(encoding="utf-8")
-        self.assertIn("waiting = open_blockers(issue.get(\"body\") or \"\")", source)
-        self.assertIn("waiting = open_blockers(body)", source)
+        self.assertIn("waiting, unreadable = read_blockers(issue.get(\"body\") or \"\")", source)
+        self.assertIn("waiting, unreadable = read_blockers(body)", source)
+        self.assertIn("def read_blockers(body: str)", source)
 
     def test_blockers_warn_on_resume_and_review_but_do_not_stop(self) -> None:
         self.state["issues"]["2"] = {"state": "OPEN", "body": ""}
@@ -565,6 +574,41 @@ class StartEligibility(TriforceTestCase):
         self.assertOk(reviewed)
         self.assertIn("could not read a blocking issue", reviewed.stderr)
 
+    def test_open_and_unreadable_blockers_are_named_together(self) -> None:
+        self.state["issues"]["2"] = {"state": "OPEN", "body": ""}
+        orders = (
+            "Spec: specs/widget/\nBlocked by #2 and #99",
+            "Spec: specs/widget/\nBlocked by #99 and #2",
+        )
+        for body in orders:
+            with self.subTest(body=body, path="claim"):
+                if self.worktree().exists():
+                    git(self.repo, "worktree", "remove", str(self.worktree()))
+                    git(self.repo, "branch", "-D", "feat/7-widget")
+                self.state["issues"]["7"]["body"] = body
+                self.state["items"] = [item(7, "Ready")]
+                merged = self.prepare_merged_worktree()
+                result = self.start()
+                self.assert_refused_without_change(result, merged)
+                self.assertIn("blocked by #2", result.stderr)
+                self.assertIn("could not read a blocking issue #99", result.stderr)
+            for status, extra, path in (
+                ("In Progress", ("--resume",), "resume"),
+                ("In Review", (), "revise"),
+            ):
+                with self.subTest(body=body, path=path):
+                    if self.worktree().exists():
+                        git(self.repo, "worktree", "remove", str(self.worktree()))
+                        git(self.repo, "branch", "-D", "feat/7-widget")
+                    self.state["issues"]["7"]["body"] = body
+                    self.state["items"] = [item(7, status)]
+                    result = self.start(*extra)
+                    self.assertOk(result)
+                    self.assertIn("blocked by #2", result.stderr)
+                    self.assertIn("could not read a blocking issue #99", result.stderr)
+                    if status == "In Review":
+                        self.assertIn("stays In Review", result.stdout)
+
     def test_status_change_before_claim_leaves_worktree_and_status(self) -> None:
         self.state["items"] = [item(7, "Ready")]
         self.state["flip_after_item_list"] = {"issue": 7, "status": "In Progress"}
@@ -575,6 +619,42 @@ class StartEligibility(TriforceTestCase):
         self.assertTrue(self.worktree().is_dir())
         self.assertEqual(self.edits(), [])
         self.assertEqual(self.state["items"][0]["status"], "In Progress")
+
+    def test_claim_writes_the_card_from_the_last_board_read(self) -> None:
+        result = self.start()
+        self.assertOk(result)
+        calls = [c["args"][:2] for c in self.calls()]
+        self.assertEqual(calls[-2:], [["project", "item-list"], ["project", "item-edit"]])
+        self.assertFalse([c for c in self.calls() if c["args"][:2] == ["project", "item-add"]])
+        [edit] = self.edits()
+        self.assertEqual(edit[edit.index("--id") + 1], "ITEM_7")
+
+    def test_status_change_during_claim_preparation_leaves_worktree_and_status(self) -> None:
+        self.state["mutate_on_project_view"] = {"issue": 7, "status": "In Review"}
+        result = self.start()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("status changed", result.stderr)
+        self.assertIn("In Review", result.stderr)
+        self.assertTrue(self.worktree().is_dir())
+        self.assertEqual(self.edits(), [])
+        self.assertFalse([c for c in self.calls() if c["args"][:2] == ["project", "item-add"]])
+        self.assertEqual(self.state["items"][0]["status"], "In Review")
+        calls = [c["args"][:2] for c in self.calls()]
+        self.assertEqual(calls[-1], ["project", "item-list"])
+
+    def test_card_removal_during_claim_preparation_does_not_add_it_back(self) -> None:
+        self.state["mutate_on_project_view"] = {"issue": 7, "remove": True}
+        result = self.start()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("status changed", result.stderr)
+        self.assertIn("not on the board", result.stderr)
+        self.assertTrue(self.worktree().is_dir())
+        self.assertEqual(self.edits(), [])
+        self.assertFalse([c for c in self.calls() if c["args"][:2] == ["project", "item-add"]])
+        self.assertFalse([entry for entry in self.state["items"]
+                          if entry["content"]["number"] == 7])
+        calls = [c["args"][:2] for c in self.calls()]
+        self.assertEqual(calls[-1], ["project", "item-list"])
 
     def test_owner_in_progress_without_branch_needs_resume(self) -> None:
         self.state["items"] = [item(7, "In Progress")]
@@ -631,6 +711,14 @@ class StartEligibility(TriforceTestCase):
         self.assertIn("only if this session claimed the issue or the Owner asked to resume it", worker)
         self.assertIn("never add it just because `start` refused", worker)
         self.assertIn("report its message and stop", worker)
+        for text in (usage, agents, docs, worker):
+            self.assertIn("eligibility refusal", text)
+            self.assertIn("checked before any work", text)
+            self.assertIn("changes nothing", text)
+            self.assertIn("late refusal because the status changed", text)
+            self.assertIn("prepared worktree and the board as they are", text)
+            self.assertIn("Open blockers stop only a claim", text)
+            self.assertIn("resume and revision continue with a warning", text)
 
 
 class Cleanup(TriforceTestCase):

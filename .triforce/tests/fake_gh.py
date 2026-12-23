@@ -57,6 +57,17 @@ if head == ["project", "item-add"]:
     url = args[args.index("--url") + 1]
     out({"id": "ITEM_" + url.rsplit("/", 1)[1]})
 if head == ["project", "view"]:
+    mutate = state.pop("mutate_on_project_view", None)
+    if mutate:
+        issue = str(mutate.get("issue"))
+        if mutate.get("remove"):
+            state["items"] = [entry for entry in state.get("items", [])
+                              if str((entry.get("content") or {}).get("number")) != issue]
+        elif mutate.get("status"):
+            for entry in state.get("items", []):
+                if str((entry.get("content") or {}).get("number")) == issue:
+                    entry["status"] = mutate["status"]
+        save()
     out({"id": "PROJECT_ID"})
 if head == ["project", "field-list"]:
     out({"fields": state.get("fields", [])})
