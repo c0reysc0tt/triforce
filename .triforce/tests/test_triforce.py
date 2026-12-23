@@ -432,6 +432,7 @@ class Upgrade(TriforceTestCase):
             ".github/workflows/template-checks.yml": "template checks\n",
             ".triforce/TEMPLATE.md": "template_repo: owner/template\n",
             "docs/README.md": "template notes\n",
+            "docs/review-lessons.md": "template lessons\n",
             "AGENTS.md": TEMPLATE_AGENTS,
         }
         for name, text in files.items():
@@ -448,6 +449,7 @@ class Upgrade(TriforceTestCase):
         (self.repo / "AGENTS.md").write_text(agents)
         (self.repo / "docs").mkdir()
         (self.repo / "docs" / "README.md").write_text("project notes\n")
+        (self.repo / "docs" / "review-lessons.md").write_text("project lessons\n")
         (self.repo / ".github" / "workflows").mkdir(parents=True)
         (self.repo / ".github" / "workflows" / "ci.yml").write_text("project ci\n")
         config = json.loads((self.repo / "triforce.json").read_text())
@@ -469,6 +471,7 @@ class Upgrade(TriforceTestCase):
         self.assertEqual(self.branch_file(".agents/roles/reviewer.md"), "reviewer role v2")
         self.assertEqual(self.branch_file(".claude/skills/spec-workflow"), "../../.agents/skills/spec-workflow")
         self.assertEqual(self.branch_file("docs/README.md"), "project notes")
+        self.assertEqual(self.branch_file("docs/review-lessons.md"), "project lessons")
         self.assertEqual(self.branch_file(".github/workflows/ci.yml"), "project ci")
         self.assertNotIn(".github/workflows/template-checks.yml",
                          git(self.repo, "ls-tree", "-r", "--name-only", f"origin/{UPGRADE}"))
